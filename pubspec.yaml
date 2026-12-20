@@ -1,0 +1,23 @@
+name: astrio_player
+description: A configurable, reusable cross-platform HLS video player widget powered by media_kit.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.14.0 <4.0.0'
+  flutter: '>=3.50.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  dio: ^5.11.1
+  flutter_fullscreen: ^2.0.1
+  material_ui: ^1.14.0
+  media_kit: ^1.2.6
+  media_kit_video: ^2.0.1
+  media_kit_libs_video: ^1.0.7
+  path_provider: ^2.1.7
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true

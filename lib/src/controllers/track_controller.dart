@@ -1,0 +1,864 @@
+part of '../player_screen.dart';
+
+const _reopenReadyTimeout = Duration(seconds: 45);
+
+// Wrap nullable variants so selecting Auto is distinguishable from dismissal.
+class _QualityChoice {
+  const _QualityChoice(this.variant);
+  final HlsVariant? variant;
+}
+
+/// Owns track lists, semantic selection, quality switching and rollback.
+class TrackController {
+  TrackController(this._session);
+  final PlayerController _session;
+
+  bool _switchingQuality = false;
+  bool _hasTracksEvent = false;
+  bool _separateRenditions = false;
+  VoidCallback? _cancelReadyWait;
+  final Map<String, String> _externalSubtitleIds = {};
+  Tracks _tracks = const Tracks();
+  Track _selectedTrack = const Track();
+  List<HlsVariant> _hlsVariants = const [];
+  HlsVariant? _selectedVariant;
+  int _autoTrackLookupGeneration = 0;
+  List<HlsAudioRendition> _hlsAudioRenditions = const [];
+  List<HlsSubtitleRendition> _hlsSubtitleRenditions = const [];
+  String? _autoVideoTrackId;
+  String? _autoAudioTrackId;
+  String? _autoSubtitleTrackId;
+
+  String get selectedQuality => _selectedVariant != null
+      ? (kIsWeb
+            ? _selectedVariant!.label
+            : '${_selectedVariant!.label} (preferred)')
+      : _videoLabel(_selectedTrack.video);
+  String get selectedAudio => _audioLabel(_selectedTrack.audio);
+  String get selectedSubtitle => _subtitleLabel(_selectedTrack.subtitle);
+
+  Future<void> openQualityPicker() => _openQualityPicker();
+  Future<void> openAudioPicker() => _openTrackPicker<AudioTrack>(
+    title: 'Audio',
+    options: _audioOptions,
+    labelOf: _audioLabel,
+    isSelected: (t) => t.id == _selectedTrack.audio.id,
+    onSelected: _selectAudio,
+  );
+  Future<void> openSubtitlePicker() => _openTrackPicker<SubtitleTrack>(
+    title: 'Subtitles',
+    options: _subtitleOptions,
+    labelOf: _subtitleLabel,
+    isSelected: _isSubtitleOptionSelected,
+    onSelected: _selectSubtitle,
+  );
+
+  Future<void> _refreshAutoTrackIds(int generation) async {
+    final lookupGeneration = ++_autoTrackLookupGeneration;
+    final player = _session._player;
+    if (player == null ||
+        (!_session._host._startupReady &&
+            !_session._host._startupMediaDiscovered)) {
+      return;
+    }
+    await _session._enqueue(() async {
+      if (!_session._current(generation, player) ||
+          lookupGeneration != _autoTrackLookupGeneration) {
+        return;
+      }
+      try {
+        final videoId = await readNativePlayerProperty(
+          player,
+          'current-tracks/video/id',
+        );
+        if (!_session.mounted ||
+            generation != _session._loadGeneration ||
+            lookupGeneration != _autoTrackLookupGeneration ||
+            !identical(player, _session._player)) {
+          return;
+        }
+        final audioId = await readNativePlayerProperty(
+          player,
+          'current-tracks/audio/id',
+        );
+        if (!_session.mounted ||
+            generation != _session._loadGeneration ||
+            lookupGeneration != _autoTrackLookupGeneration ||
+            !identical(player, _session._player)) {
+          return;
+        }
+        final subtitleId = await readNativePlayerProperty(
+          player,
+          'current-tracks/sub/id',
+        );
+        if (!_session.mounted ||
+            generation != _session._loadGeneration ||
+            lookupGeneration != _autoTrackLookupGeneration ||
+            !identical(player, _session._player)) {
+          return;
+        }
+        final nextVideoId = videoId.trim();
+        final nextAudioId = audioId.trim();
+        final nextSubtitleId = subtitleId.trim();
+        if (_autoVideoTrackId != nextVideoId ||
+            _autoAudioTrackId != nextAudioId ||
+            _autoSubtitleTrackId != nextSubtitleId) {
+          _session._update(() {
+            _autoVideoTrackId = nextVideoId;
+            _autoAudioTrackId = nextAudioId;
+            _autoSubtitleTrackId = nextSubtitleId;
+          });
+        }
+      } on Object {
+        // A stale lookup may complete after the underlying player is disposed.
+      }
+    });
+  }
+
+  // A newly emitted list is authoritative, even if shorter than its predecessor.
+  Tracks get _currentTracks => _hasTracksEvent
+      ? _tracks
+      : (_session._player?.state.tracks ?? const Tracks());
+
+  List<VideoTrack> get _videoOptions {
+    final concrete = _concreteVideoTracks
+      ..sort((a, b) {
+        final h = (b.h ?? 0).compareTo(a.h ?? 0);
+        return h != 0 ? h : (b.bitrate ?? 0).compareTo(a.bitrate ?? 0);
+      });
+    return [VideoTrack.auto(), ...concrete];
+  }
+
+  List<AudioTrack> get _audioOptions => [
+    AudioTrack.auto(),
+    ..._concreteAudioTracks,
+  ];
+
+  List<SubtitleTrack> get _subtitleOptions => buildSubtitleOptions(
+    detectedTracks: _availableSubtitleTracks,
+    hlsRenditions: _hlsSubtitleRenditions
+        .where(
+          (r) => !_availableSubtitleTracks.any(
+            (t) => t.id == _externalSubtitleIds[r.uri?.toString()],
+          ),
+        )
+        .toList(),
+  );
+
+  List<SubtitleTrack> get _availableSubtitleTracks => {
+    for (final track in _currentTracks.subtitle)
+      if (track.id != 'auto' && track.id != 'no') track.id: track,
+  }.values.toList();
+
+  String _videoLabel(VideoTrack track) {
+    if (track.id == 'auto') {
+      final activeTrack = _concreteVideoTracks.where(
+        (item) => item.id == _autoVideoTrackId,
+      );
+      return activeTrack.isEmpty
+          ? 'Auto'
+          : 'Auto (${_videoTrackName(activeTrack.first)})';
+    }
+    return _videoTrackName(track);
+  }
+
+  String _videoTrackName(VideoTrack track) {
+    if (track.h != null && track.h! > 0) {
+      final hasDuplicateHeight =
+          _concreteVideoTracks.where((t) => t.h == track.h).length > 1;
+      if (hasDuplicateHeight && track.bitrate != null && track.bitrate! > 0) {
+        final mbps = (track.bitrate! / 1000000).toStringAsFixed(1);
+        return '${track.h}p · $mbps Mbps';
+      }
+      return '${track.h}p';
+    }
+    if (track.title?.isNotEmpty == true) return track.title!;
+    if (track.bitrate != null && track.bitrate! > 0) {
+      return '${(track.bitrate! / 1000000).toStringAsFixed(1)} Mbps';
+    }
+    return track.id;
+  }
+
+  List<VideoTrack> get _concreteVideoTracks => {
+    for (final track in _currentTracks.video)
+      if (track.id != 'auto' &&
+          track.id != 'no' &&
+          track.image != true &&
+          track.albumart != true)
+        track.id: track,
+  }.values.toList();
+
+  // Select tracks by semantic metadata after a reopen rather than reusing
+  // numeric IDs that can point to a different language in the new file.
+  String _normalized(String? value) => value?.trim().toLowerCase() ?? '';
+
+  T? _unique<T>(Iterable<T> values) {
+    final list = values.toList();
+    return list.length == 1 ? list.single : null;
+  }
+
+  AudioTrack? _matchAudio(AudioTrack previous, List<AudioTrack> available) {
+    if (previous.id == 'auto' || previous.id == 'no') return previous;
+    final candidates = available.where((t) {
+      if (t.id == 'auto' || t.id == 'no') return false;
+      if (previous.uri) return t.uri && t.id == previous.id;
+      if (_normalized(previous.language).isNotEmpty &&
+          _normalized(t.language) != _normalized(previous.language)) {
+        return false;
+      }
+      if (previous.channelscount != null &&
+          t.channelscount != null &&
+          previous.channelscount != t.channelscount) {
+        return false;
+      }
+      return _normalized(previous.language).isNotEmpty ||
+          _normalized(previous.title).isNotEmpty;
+    }).toList();
+    final title = _normalized(previous.title);
+    if (title.isNotEmpty) {
+      final sameTitle = _unique(
+        candidates.where((t) => _normalized(t.title) == title),
+      );
+      if (sameTitle != null) return sameTitle;
+      // Do not guess between similarly named or same-language tracks.
+      if (_normalized(previous.language).isEmpty ||
+          candidates.any((t) => _normalized(t.title).isNotEmpty)) {
+        return null;
+      }
+    }
+    return _unique(candidates);
+  }
+
+  SubtitleTrack? _matchSubtitle(
+    SubtitleTrack previous,
+    List<SubtitleTrack> available,
+  ) {
+    if (previous.id == 'auto' || previous.id == 'no') return previous;
+    final candidates = available.where((t) {
+      if (t.id == 'auto' || t.id == 'no') return false;
+      if (previous.uri) return t.uri && t.id == previous.id;
+      return _normalized(previous.language).isNotEmpty &&
+          _normalized(t.language) == _normalized(previous.language);
+    }).toList();
+    final title = _normalized(previous.title);
+    if (title.isNotEmpty) {
+      final named = _unique(
+        available.where(
+          (t) =>
+              t.id != 'auto' &&
+              t.id != 'no' &&
+              _normalized(t.title) == title &&
+              (_normalized(previous.language).isEmpty ||
+                  _normalized(t.language) == _normalized(previous.language)),
+        ),
+      );
+      if (named != null) return named;
+      // A named forced/SDH subtitle should not silently swap to another kind.
+      return null;
+    }
+    return _unique(candidates);
+  }
+
+  Future<void> _restoreTracks(
+    Player player,
+    _PlaybackSnapshot snapshot,
+    int generation, {
+    bool restoreVideo = false,
+  }) async {
+    if (kIsWeb || !_session._current(generation, player)) return;
+    final tracks = _currentTracks;
+    final audio = _matchAudio(snapshot.track.audio, tracks.audio);
+    final subtitle = _matchSubtitle(snapshot.track.subtitle, tracks.subtitle);
+    bool unavailable = false;
+    if (restoreVideo && snapshot.track.video.id != 'auto') {
+      final expected = snapshot.track.video;
+      final video = _unique(
+        tracks.video.where(
+          (t) =>
+              t.id != 'auto' &&
+              t.id != 'no' &&
+              expected.h != null &&
+              t.h == expected.h &&
+              (expected.bitrate == null || t.bitrate == expected.bitrate),
+        ),
+      );
+      if (video != null) {
+        await player.setVideoTrack(video);
+      } else {
+        unavailable = true;
+      }
+    }
+    if (!_session._current(generation, player)) return;
+    if (audio != null) {
+      await player.setAudioTrack(audio);
+    } else {
+      await player.setAudioTrack(AudioTrack.auto());
+      unavailable = true;
+    }
+    if (!_session._current(generation, player)) return;
+    if (subtitle != null) {
+      await player.setSubtitleTrack(subtitle);
+    } else if (snapshot.track.subtitle.uri &&
+        !tracks.subtitle.any((t) => t.id != 'auto' && t.id != 'no')) {
+      await _applySubtitle(player, snapshot.track.subtitle);
+    } else {
+      await player.setSubtitleTrack(SubtitleTrack.no());
+      unavailable = true;
+    }
+    if (_session._current(generation, player) && unavailable) {
+      _session._notice('Some previous tracks are unavailable on this stream.');
+    }
+  }
+
+  Future<void> _openAtSnapshot(
+    Player player,
+    Uri uri,
+    _PlaybackSnapshot snapshot,
+    int generation, {
+    bool restoreVideo = true,
+  }) async {
+    // Install listeners before open: native open() returns before demuxing.
+    // New generation/disposal cancels this wait immediately.
+    final ready = Completer<bool>();
+    var opened = false;
+    var duration = Duration.zero;
+    var tracks = const Tracks();
+    void check() {
+      if (!opened || ready.isCompleted) return;
+      if (!_session._current(generation, player)) {
+        ready.complete(false);
+        return;
+      }
+      final hasVideo = tracks.video.any((t) => t.id != 'auto' && t.id != 'no');
+      if ((duration > Duration.zero ||
+              (snapshot.position == Duration.zero && hasVideo)) &&
+          (hasVideo || kIsWeb || player.state.width != null)) {
+        ready.complete(true);
+      }
+    }
+
+    void cancel() {
+      if (!ready.isCompleted) ready.complete(false);
+    }
+
+    _cancelReadyWait = cancel;
+    final durationSub = player.stream.duration.listen((value) {
+      duration = value;
+      check();
+    });
+    final tracksSub = player.stream.tracks.listen((value) {
+      tracks = value;
+      check();
+    });
+    try {
+      _externalSubtitleIds.clear();
+      _hasTracksEvent = false;
+      _tracks = const Tracks();
+      await player.open(
+        Media(uri.toString(), httpHeaders: _session._headers),
+        play: false,
+      );
+      if (!_session._current(generation, player)) return;
+      opened = true;
+      if (duration <= Duration.zero) duration = player.state.duration;
+      if (!tracks.video.any((t) => t.id != 'auto' && t.id != 'no')) {
+        tracks = player.state.tracks;
+      }
+      check();
+      if (!await ready.future.timeout(
+        _reopenReadyTimeout,
+        onTimeout: () => false,
+      )) {
+        if (!_session._current(generation, player)) return;
+        throw StateError('Media did not become ready');
+      }
+      if (!_session._current(generation, player)) return;
+      await _restoreTracks(
+        player,
+        snapshot,
+        generation,
+        restoreVideo: restoreVideo,
+      );
+      if (!_session._current(generation, player)) return;
+      await player.setRate(snapshot.rate);
+      if (!_session._current(generation, player)) return;
+      await player.setVolume(_session._muted ? 0 : 100);
+      if (!_session._current(generation, player)) return;
+      if (snapshot.position > Duration.zero && duration > Duration.zero) {
+        await player.seek(
+          snapshot.position > duration ? duration : snapshot.position,
+        );
+      }
+      if (!_session._current(generation, player)) return;
+      if (snapshot.playing) await player.play();
+    } finally {
+      if (identical(_cancelReadyWait, cancel)) _cancelReadyWait = null;
+      await durationSub.cancel();
+      await tracksSub.cancel();
+    }
+  }
+
+  Future<void> _setBitrate(Player player, HlsVariant? variant) async {
+    final bitrate = variant?.bandwidth;
+    if (variant != null &&
+        (bitrate == null || bitrate <= 0 || bitrate > 2147483647)) {
+      throw StateError('Variant has no supported bandwidth');
+    }
+    final value = bitrate?.toString() ?? 'max';
+    await setNativePlayerProperty(player, 'options/hls-bitrate', value);
+    final actual = await readNativePlayerProperty(
+      player,
+      'options/hls-bitrate',
+    );
+    if (actual.trim() != value) {
+      throw StateError('HLS bitrate option unavailable');
+    }
+    await player.setVideoTrack(VideoTrack.auto());
+  }
+
+  Future<void> _switchHlsVariant(HlsVariant? variant) async {
+    final player = _session._player;
+    final master = _session._activeUri;
+    final generation = _session._loadGeneration;
+    if (player == null ||
+        master == null ||
+        _switchingQuality ||
+        (variant?.uri == _selectedVariant?.uri &&
+            (variant != null || _selectedTrack.video.id == 'auto'))) {
+      return;
+    }
+    if (kIsWeb && _separateRenditions) {
+      _session._notice(
+        'Changing the playlist directly would lose separate audio or subtitles on web.',
+      );
+      return;
+    }
+    if (!kIsWeb && variant != null && (variant.bandwidth ?? 0) <= 0) {
+      _session._notice('This quality has no usable bandwidth metadata.');
+      return;
+    }
+    // Mark synchronously, before the first await, to prevent duplicate switches.
+    _switchingQuality = true;
+    _session._host._hostTimeoutTimer?.cancel();
+    _session._host._cancelStall();
+    final before = _session._snapshot();
+    final previous = _selectedVariant;
+    _session._update(() {
+      _session._loading = true;
+      _session._hudVisible = true;
+      _session._error = null;
+    });
+    await _session._enqueue(() async {
+      if (!_session._current(generation, player)) return;
+      bool reopened = false;
+      try {
+        if (!kIsWeb) await _setBitrate(player, variant);
+        if (!_session._current(generation, player)) return;
+        reopened = true;
+        // On native, always reopen the master. mpv's bitrate preference chooses
+        // a default rendition without dropping the master audio/subtitle groups.
+        final target = kIsWeb ? (variant?.uri ?? master) : master;
+        await _openAtSnapshot(
+          player,
+          target,
+          before,
+          generation,
+          restoreVideo: false,
+        );
+        if (!_session._current(generation, player)) return;
+        _session._update(() => _selectedVariant = variant);
+        _session._host._ready(generation);
+      } on Object {
+        if (!_session._current(generation, player)) return;
+        if (!reopened) {
+          // No media was changed; do not interrupt healthy playback.
+          _session._notice(
+            'This playback engine cannot select that quality safely.',
+          );
+        } else {
+          try {
+            if (!kIsWeb) await _setBitrate(player, previous);
+            if (!_session._current(generation, player)) return;
+            await _openAtSnapshot(
+              player,
+              kIsWeb ? (previous?.uri ?? master) : master,
+              before,
+              generation,
+              restoreVideo: true,
+            );
+            if (!_session._current(generation, player)) return;
+            _session._host._ready(generation);
+            _session._notice(
+              'Quality change failed. Previous playback restored.',
+            );
+          } on Object {
+            if (!_session._current(generation, player)) return;
+            _switchingQuality = false;
+            _session._host._startupReady = false;
+            _session._host._startupMediaDiscovered = false;
+            _session._host._recovery = before;
+            _session._host._handleFailure(
+              generation,
+              reason: 'Quality switch and rollback failed',
+            );
+          }
+        }
+      } finally {
+        if (_session._current(generation, player)) {
+          _session._update(() {
+            _switchingQuality = false;
+            _session._loading = false;
+          });
+          if (!_session._host._startupReady) {
+            _session._host._startHostTimeout(generation);
+          }
+          if (_session._buffering) _session._host._watchStall(generation);
+          _session._scheduleAutoHide();
+        }
+      }
+    });
+  }
+
+  Future<void> _selectVideo(VideoTrack track) =>
+      _session._command((player) async {
+        final generation = _session._loadGeneration;
+        if (!_videoOptions.any((t) => t.id == track.id)) {
+          throw StateError('Video track no longer available');
+        }
+        await player.setVideoTrack(track);
+        if (_session._current(generation, player)) {
+          _session._update(() => _selectedVariant = null);
+        }
+      }, 'Could not select that video quality.');
+
+  Future<void> _openQualityPicker() async {
+    final nativeOptions = _videoOptions;
+    final useNative =
+        !kIsWeb &&
+        (_selectedVariant == null) &&
+        (nativeOptions.length > 2 || _hlsVariants.isEmpty);
+    if (useNative) {
+      await _openTrackPicker<VideoTrack>(
+        title: 'Video quality',
+        options: nativeOptions,
+        labelOf: _videoLabel,
+        isSelected: (t) => t.id == _selectedTrack.video.id,
+        onSelected: _selectVideo,
+      );
+      return;
+    }
+    if (_hlsVariants.isEmpty) {
+      _session._notice('No alternative video qualities are available.');
+      return;
+    }
+    final options = <_QualityChoice>[
+      const _QualityChoice(null),
+      for (final variant in _hlsVariants) _QualityChoice(variant),
+    ];
+    await _openTrackPicker<_QualityChoice>(
+      title: 'Video quality',
+      options: options,
+      labelOf: (choice) => choice.variant == null
+          ? 'Auto'
+          : (kIsWeb
+                ? choice.variant!.label
+                : '${choice.variant!.label} (preferred)'),
+      isSelected: (choice) => choice.variant?.uri == _selectedVariant?.uri,
+      onSelected: (choice) => _switchHlsVariant(choice.variant),
+    );
+  }
+
+  Future<void> _selectAudio(AudioTrack track) =>
+      _session._command((player) async {
+        if (!_audioOptions.any((t) => t.id == track.id)) {
+          throw StateError('Audio track no longer available');
+        }
+        if (track.id == _selectedTrack.audio.id) return;
+        await player.setAudioTrack(track);
+      }, 'Could not select that audio track.');
+
+  Future<void> _applySubtitle(Player player, SubtitleTrack track) async {
+    if (!track.uri) {
+      await player.setSubtitleTrack(track);
+      return;
+    }
+    // A fallback URI can already have been loaded by sub-add. Reuse the
+    // engine-assigned ID instead of adding a duplicate external subtitle.
+    final knownId = _externalSubtitleIds[track.id];
+    if (knownId != null &&
+        _availableSubtitleTracks.any((t) => t.id == knownId)) {
+      await player.setSubtitleTrack(
+        _availableSubtitleTracks.firstWhere((t) => t.id == knownId),
+      );
+      return;
+    }
+    if (kIsWeb) {
+      // Browser HTMLTrackElement accepts WebVTT, not a segmented HLS playlist.
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 6),
+          receiveTimeout: const Duration(seconds: 6),
+          responseType: ResponseType.plain,
+          headers: _session.widget.streamSource.httpHeaders,
+        ),
+      );
+      try {
+        final response = await dio.get<String>(track.id);
+        final content = response.data?.trimLeft() ?? '';
+        if (!content.startsWith('WEBVTT')) {
+          throw UnsupportedError(
+            'Browser requires a standalone WebVTT subtitle',
+          );
+        }
+        if (_session.mounted &&
+            !_session._closing &&
+            identical(player, _session._player)) {
+          await player.setSubtitleTrack(track);
+        }
+      } finally {
+        dio.close(force: true);
+      }
+      return;
+    }
+    final before = (await readNativePlayerProperty(
+      player,
+      'current-tracks/sub/id',
+    )).trim();
+    await player.setSubtitleTrack(track);
+    final id = (await readNativePlayerProperty(
+      player,
+      'current-tracks/sub/id',
+    )).trim();
+    if (id.isEmpty || id == 'no' || id == 'auto' || id == before) {
+      final previous = _availableSubtitleTracks
+          .where((t) => t.id == before)
+          .firstOrNull;
+      await player.setSubtitleTrack(previous ?? SubtitleTrack.no());
+      throw StateError('External subtitle could not be confirmed');
+    }
+    _externalSubtitleIds[track.id] = id;
+  }
+
+  Future<void> _selectSubtitle(SubtitleTrack track) =>
+      _session._command((player) async {
+        if (track.id == _selectedTrack.subtitle.id ||
+            (track.id != 'no' && _isSubtitleOptionSelected(track))) {
+          return;
+        }
+        if (!_subtitleOptions.any((t) => t.id == track.id)) {
+          throw StateError('Subtitle track no longer available');
+        }
+        await _applySubtitle(player, track);
+      }, 'Could not select that subtitle track.');
+
+  String _audioLabel(AudioTrack track) {
+    if (track.id == 'auto') {
+      final activeTrack = _concreteAudioTracks.where(
+        (item) => item.id == _autoAudioTrackId,
+      );
+      return activeTrack.isEmpty
+          ? 'Auto'
+          : 'Auto (${_audioTrackName(activeTrack.first)})';
+    }
+    return _audioTrackName(track);
+  }
+
+  String _audioTrackName(AudioTrack track) {
+    final rendition = _hlsAudioRenditionFor(track);
+    final renditionName = rendition?.name?.trim();
+    final name = track.title?.trim();
+    final language = track.language?.trim();
+    final renditionLanguage = rendition?.language?.trim();
+    final label = renditionName != null && renditionName.isNotEmpty
+        ? renditionName
+        : name != null && name.isNotEmpty
+        ? name
+        : language != null && language.isNotEmpty
+        ? language
+        : renditionLanguage;
+    if (label != null && label.isNotEmpty) {
+      final renditionLabel = renditionName != null && renditionName.isNotEmpty
+          ? renditionName
+          : renditionLanguage;
+      final hasDuplicateLabel =
+          renditionLabel != null &&
+          _hlsAudioRenditions.where((item) {
+                final itemName = item.name?.trim();
+                return (itemName != null && itemName.isNotEmpty
+                        ? itemName
+                        : item.language?.trim()) ==
+                    renditionLabel;
+              }).length >
+              1;
+      if (hasDuplicateLabel) {
+        final channels = _formatHlsChannels(rendition?.channels);
+        if (channels != null) return '$label ($channels)';
+      }
+      if (_concreteAudioTracks
+                  .where(
+                    (item) =>
+                        item.language?.toLowerCase() ==
+                        track.language?.toLowerCase(),
+                  )
+                  .length >
+              1 &&
+          rendition == null) {
+        final channels = track.channelscount;
+        final suffix = channels == 2
+            ? 'Stereo'
+            : channels == 6
+            ? '5.1'
+            : channels == 8
+            ? '7.1'
+            : channels == 1
+            ? 'Mono'
+            : 'Track ${track.id}';
+        return '$label ($suffix)';
+      }
+      return label;
+    }
+    return track.id;
+  }
+
+  List<AudioTrack> get _concreteAudioTracks => {
+    for (final track in _currentTracks.audio)
+      if (track.id != 'auto' && track.id != 'no') track.id: track,
+  }.values.toList();
+
+  HlsAudioRendition? _hlsAudioRenditionFor(AudioTrack track) {
+    final title = _normalized(track.title);
+    final language = _normalized(track.language);
+    final channels = track.channelscount ?? int.tryParse(track.channels ?? '');
+    final candidates = _hlsAudioRenditions.where(
+      (r) =>
+          (language.isEmpty ||
+              _normalized(r.language).isEmpty ||
+              _normalized(r.language) == language) &&
+          (channels == null ||
+              _hlsChannelCount(r.channels) == null ||
+              _hlsChannelCount(r.channels) == channels),
+    );
+    if (title.isNotEmpty) {
+      final named = _unique(
+        candidates.where((r) => _normalized(r.name) == title),
+      );
+      if (named != null) return named;
+    }
+    return language.isEmpty
+        ? null
+        : _unique(candidates.where((r) => _normalized(r.language) == language));
+  }
+
+  int? _hlsChannelCount(String? channels) {
+    final match = channels == null
+        ? null
+        : RegExp(r'^(\d+)').firstMatch(channels.trim());
+    return match == null ? null : int.tryParse(match.group(1)!);
+  }
+
+  String? _formatHlsChannels(String? channels) {
+    final count = _hlsChannelCount(channels);
+    if (count == null) return null;
+    return switch (count) {
+      1 => 'Mono',
+      2 => 'Stereo',
+      6 => '5.1',
+      8 => '7.1',
+      _ => '$count ch',
+    };
+  }
+
+  String _subtitleLabel(SubtitleTrack track) {
+    if (track.id == 'no') return 'Off';
+    if (track.id == 'auto') {
+      final activeTrack = _concreteSubtitleTracks.where(
+        (item) => item.id == _autoSubtitleTrackId,
+      );
+      return activeTrack.isEmpty
+          ? 'Off'
+          : _subtitleTrackName(activeTrack.first);
+    }
+    return _subtitleTrackName(track);
+  }
+
+  bool _isSubtitleOptionSelected(SubtitleTrack track) {
+    if (_selectedTrack.subtitle.id != 'auto') {
+      return track.id == _selectedTrack.subtitle.id ||
+          _externalSubtitleIds[_selectedTrack.subtitle.id] == track.id ||
+          _externalSubtitleIds[track.id] == _selectedTrack.subtitle.id;
+    }
+    final activeId = _autoSubtitleTrackId;
+    if (activeId != null && activeId.isNotEmpty && activeId != 'no') {
+      return track.id == activeId;
+    }
+    return track.id == 'no';
+  }
+
+  String _subtitleTrackName(SubtitleTrack track) {
+    final rendition = _hlsSubtitleRenditionFor(track);
+    final renditionName = rendition?.name?.trim();
+    if (renditionName != null && renditionName.isNotEmpty) {
+      return renditionName;
+    }
+    final name = track.title?.trim();
+    if (name != null && name.isNotEmpty) return name;
+    final language = track.language?.trim();
+    if (language != null && language.isNotEmpty) return language;
+    final renditionLanguage = rendition?.language?.trim();
+    if (renditionLanguage != null && renditionLanguage.isNotEmpty) {
+      return renditionLanguage;
+    }
+    return track.id;
+  }
+
+  List<SubtitleTrack> get _concreteSubtitleTracks {
+    return _availableSubtitleTracks;
+  }
+
+  HlsSubtitleRendition? _hlsSubtitleRenditionFor(SubtitleTrack track) {
+    final title = _normalized(track.title);
+    final language = _normalized(track.language);
+    final candidates = _hlsSubtitleRenditions.where(
+      (r) =>
+          language.isEmpty ||
+          _normalized(r.language).isEmpty ||
+          _normalized(r.language) == language,
+    );
+    if (track.uri) {
+      return _unique(candidates.where((r) => r.uri?.toString() == track.id));
+    }
+    if (title.isNotEmpty) {
+      final named = _unique(
+        candidates.where((r) => _normalized(r.name) == title),
+      );
+      if (named != null) return named;
+    }
+    return language.isEmpty
+        ? null
+        : _unique(candidates.where((r) => _normalized(r.language) == language));
+  }
+
+  Future<void> _openTrackPicker<T>({
+    required String title,
+    required List<T> options,
+    required String Function(T) labelOf,
+    required bool Function(T) isSelected,
+    required Future<void> Function(T) onSelected,
+  }) async {
+    if (_switchingQuality) return;
+    final generation = _session._loadGeneration;
+    final player = _session._player;
+    _session._hideTimer?.cancel();
+    final choice = await TrackPicker.show<T>(
+      context: _session.context,
+      accentColor: _session.widget.config.accentColor,
+      title: title,
+      options: options,
+      labelOf: labelOf,
+      isSelected: isSelected,
+    );
+    if (!_session._current(generation, player)) return;
+    if (choice != null) await onSelected(choice);
+    if (_session._current(generation, player)) _session._scheduleAutoHide();
+  }
+}
