@@ -2,8 +2,7 @@
 
 A reusable Flutter **package** (not an Android/iOS add-to-app Flutter module).
 The package includes the refactored Astrio HLS playback engine, controllers,
-services, models and player UI. It is independent of the original catalog app,
-router, backend, branding and website-specific request headers.
+services, models and player UI.
 
 Version 0.1.0. Private by default (`publish_to: none`). Use Flutter 3.50+
 and Dart 3.14+ with the included dependency constraints.
