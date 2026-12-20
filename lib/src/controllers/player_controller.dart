@@ -25,7 +25,6 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   SeekController get seek => _seek;
   TrackController get tracks => _track;
   VideoController? get videoController => _videoController;
-  Uri? get activeUri => _activeUri;
   bool get hasActiveVideo =>
       _videoController != null &&
       _activeUri != null &&
@@ -55,6 +54,13 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   void interact() => _interact();
   void scheduleAutoHide() => _scheduleAutoHide();
   void toggleHud() => _toggleHud();
+
+  void setHudFocus(bool hasFocus) {
+    if (_closing) return;
+    _hudHasFocus = hasFocus;
+    _scheduleAutoHide();
+  }
+
   Future<void> openUrlSettings() => _openUrlSettingsDialog();
   Future<void> togglePlayPause() => _togglePlayPause();
   Future<void> toggleMute() => _toggleMute();
@@ -82,11 +88,9 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     );
   }
 
-  void selectRate(double rate) {
+  Future<void> selectRate(double rate) {
     _interact();
-    unawaited(
-      _command((p) => p.setRate(rate), 'Could not change playback speed.'),
-    );
+    return _command((p) => p.setRate(rate), 'Could not change playback speed.');
   }
 
   Future<void> retry() async {
@@ -130,6 +134,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   int _loadGeneration = 0;
   int _thumbnailRequestGeneration = 0;
   Timer? _hideTimer;
+  bool _hudHasFocus = false;
 
   bool _current(int generation, [Player? player]) =>
       mounted &&
@@ -276,7 +281,11 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
       return;
     }
     _hideTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted && _playing) {
+      if (mounted &&
+          _playing &&
+          !(_hudHasFocus &&
+              FocusManager.instance.highlightMode ==
+                  FocusHighlightMode.traditional)) {
         _update(() => _hudVisible = false);
       }
     });

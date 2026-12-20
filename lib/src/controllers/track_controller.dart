@@ -53,6 +53,14 @@ class TrackController {
     onSelected: _selectSubtitle,
   );
 
+  Future<void> openSpeedPicker() => _openTrackPicker<double>(
+    title: 'Playback speed',
+    options: const [0.5, 1, 1.25, 1.5, 2],
+    labelOf: (speed) => '$speed×',
+    isSelected: (speed) => speed == _session.rate,
+    onSelected: _session.selectRate,
+  );
+
   Future<void> _refreshAutoTrackIds(int generation) async {
     final lookupGeneration = ++_autoTrackLookupGeneration;
     final player = _session._player;

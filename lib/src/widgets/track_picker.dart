@@ -16,6 +16,9 @@ class TrackPicker {
   }) {
     return showModalBottomSheet<T>(
       context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      constraints: const BoxConstraints(maxWidth: 560),
       backgroundColor: const Color(0xff14181d),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
@@ -45,7 +48,7 @@ class TrackPicker {
                       children: [
                         for (final option in options)
                           ListTile(
-                            dense: true,
+                            selected: isSelected(option),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(8),
                             ),

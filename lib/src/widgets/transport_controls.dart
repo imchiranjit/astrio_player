@@ -1,82 +1,81 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'player_theme.dart';
+
 class TransportControls extends StatelessWidget {
   const TransportControls({
     super.key,
     required this.isLive,
+    required this.compact,
     required this.playing,
+    required this.buffering,
     required this.onSeekBy,
     required this.onTogglePlayPause,
   });
-  final bool isLive, playing;
+
+  final bool isLive, compact, playing, buffering;
   final ValueChanged<Duration> onSeekBy;
   final VoidCallback onTogglePlayPause;
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      if (!isLive) ...[
-        _TransportCircle(
-          tooltip: 'Rewind 10 seconds',
-          icon: Icons.replay_10_rounded,
-          size: 52,
-          iconSize: 28,
-          onPressed: () => onSeekBy(const Duration(seconds: -10)),
-        ),
-        const SizedBox(width: 28),
-      ],
-      _TransportCircle(
-        tooltip: playing ? 'Pause' : 'Play',
-        icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-        size: 72,
-        iconSize: 42,
-        onPressed: onTogglePlayPause,
-      ),
-      if (!isLive) ...[
-        const SizedBox(width: 28),
-        _TransportCircle(
-          tooltip: 'Forward 10 seconds',
-          icon: Icons.forward_10_rounded,
-          size: 52,
-          iconSize: 28,
-          onPressed: () => onSeekBy(const Duration(seconds: 10)),
-        ),
-      ],
-    ],
-  );
-}
-
-class _TransportCircle extends StatelessWidget {
-  const _TransportCircle({
-    required this.tooltip,
-    required this.icon,
-    required this.size,
-    required this.iconSize,
-    required this.onPressed,
-  });
-
-  final String tooltip;
-  final IconData icon;
-  final double size;
-  final double iconSize;
-  final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: const Color(0x88000000),
-        shape: const CircleBorder(side: BorderSide(color: Colors.white24)),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onPressed,
-          child: SizedBox.square(
-            dimension: size,
-            child: Icon(icon, size: iconSize, color: Colors.white),
+    final scheme = playerAccentScheme(context);
+    final skipStyle = IconButton.styleFrom(
+      minimumSize: const Size.square(48),
+      backgroundColor: compact ? null : const Color(0xc9000000),
+      foregroundColor: Colors.white,
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!isLive)
+          IconButton(
+            style: skipStyle,
+            tooltip: 'Rewind 10 seconds',
+            icon: const Icon(Icons.replay_10_rounded),
+            onPressed: () => onSeekBy(const Duration(seconds: -10)),
           ),
+        if (!isLive && !compact) const SizedBox(width: 12),
+        IconButton(
+          style: IconButton.styleFrom(
+            minimumSize: Size.square(compact ? 48 : 64),
+            backgroundColor: scheme.primary,
+            foregroundColor: scheme.onPrimary,
+            padding: EdgeInsets.zero,
+          ),
+          tooltip: playing ? 'Pause' : 'Play',
+          icon: SizedBox.square(
+            dimension: compact ? 38 : 50,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                if (buffering)
+                  Positioned.fill(
+                    child: CircularProgressIndicator(
+                      color: scheme.onPrimary,
+                      strokeWidth: 2,
+                      padding: EdgeInsets.zero,
+                      semanticsLabel: 'Buffering stream',
+                    ),
+                  ),
+                Icon(
+                  playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  size: compact ? 24 : 28,
+                ),
+              ],
+            ),
+          ),
+          onPressed: onTogglePlayPause,
         ),
-      ),
+        if (!isLive && !compact) const SizedBox(width: 12),
+        if (!isLive)
+          IconButton(
+            style: skipStyle,
+            tooltip: 'Forward 10 seconds',
+            icon: const Icon(Icons.forward_10_rounded),
+            onPressed: () => onSeekBy(const Duration(seconds: 10)),
+          ),
+      ],
     );
   }
 }

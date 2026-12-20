@@ -60,7 +60,8 @@ class StreamUrlDialogState extends State<StreamUrlDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Stream URL settings'),
+      title: const Text('Open stream'),
+      scrollable: true,
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 480),
         child: Column(
@@ -84,6 +85,11 @@ class StreamUrlDialogState extends State<StreamUrlDialog> {
                 hintText: 'https://example.com/stream/playlist',
                 errorText: _validationError,
               ),
+              onChanged: (_) {
+                if (_validationError != null) {
+                  setState(() => _validationError = null);
+                }
+              },
               onSubmitted: (_) => _submit(),
             ),
           ],
@@ -105,7 +111,7 @@ class StreamUrlDialogState extends State<StreamUrlDialog> {
             foregroundColor: playerAccentScheme(context).onPrimary,
           ),
           onPressed: _submit,
-          child: const Text('Load & Play'),
+          child: const Text('Play stream'),
         ),
       ],
     );

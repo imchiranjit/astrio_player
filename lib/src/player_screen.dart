@@ -77,6 +77,10 @@ typedef PlayerScreen = AstrioPlayer;
 
 class _PlayerScreenState extends State<AstrioPlayer> {
   late final PlayerController _controller;
+  final _videoKey = GlobalKey<VideoState>();
+  final _footerKey = GlobalKey();
+  (VideoState, EdgeInsets)? _subtitleLayout;
+  bool _subtitleLayoutPending = false;
 
   @override
   void initState() {
@@ -128,7 +132,15 @@ class _PlayerScreenState extends State<AstrioPlayer> {
 
   Widget _buildPlayer(BuildContext context) {
     final hasActiveVideo = _controller.hasActiveVideo;
+    final showHud = _controller.hudVisible || !hasActiveVideo;
+    final buffering = hasActiveVideo && _controller.buffering;
     final previewPosition = _controller.seek.previewPosition;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    if (hasActiveVideo && widget.videoViewBuilder == null) {
+      _scheduleSubtitleLayout(bottomInset);
+    } else {
+      _subtitleLayout = null;
+    }
 
     return ColoredBox(
       color: Colors.black,
@@ -154,7 +166,7 @@ class _PlayerScreenState extends State<AstrioPlayer> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                _buildVideoSurface(context),
+                if (hasActiveVideo) _buildVideoSurface(context),
                 if (hasActiveVideo)
                   Row(
                     children: [
@@ -186,58 +198,78 @@ class _PlayerScreenState extends State<AstrioPlayer> {
                       ),
                     ],
                   ),
-                if (_controller.hudVisible || !hasActiveVideo)
-                  PlayerHud(
-                    title: widget.streamSource.title,
-                    subtitle: widget.streamSource.subtitle,
-                    activeUri: _controller.activeUri,
-                    hasActiveVideo: hasActiveVideo,
-                    playing: _controller.playing,
-                    muted: _controller.muted,
-                    locked: _controller.locked,
-                    isFullscreen: _controller.isFullscreen,
-                    showBackButton: widget.config.showBackButton,
-                    showUrlSettings: widget.config.showUrlSettings,
-                    showFullscreenToggle:
-                        _controller.fullscreenEnabled &&
-                        !(_controller.isMobileTarget &&
-                            widget.config.fullscreenOnMobile),
-                    enableHoverPreview: !_controller.isMobilePlatform,
-                    videoFit: _controller.videoFit,
-                    position: _controller.seek.displayPosition,
-                    duration: _controller.duration,
-                    previewPosition: previewPosition,
-                    seekPreviewCue: previewPosition == null
-                        ? null
-                        : _controller.thumbnailCueAt(previewPosition),
-                    thumbnailError: previewPosition == null
-                        ? null
-                        : _controller.thumbnailError,
-                    thumbnailHeaders: widget.streamSource.httpHeaders,
-                    rate: _controller.rate,
-                    selectedQuality: _controller.tracks.selectedQuality,
-                    selectedAudio: _controller.tracks.selectedAudio,
-                    selectedSubtitle: _controller.tracks.selectedSubtitle,
-                    onBack: _controller.back,
-                    onOpenSettings: _controller.openUrlSettings,
-                    onOpenQuality: _controller.tracks.openQualityPicker,
-                    onOpenAudio: _controller.tracks.openAudioPicker,
-                    onOpenSubtitles: _controller.tracks.openSubtitlePicker,
-                    onToggleLock: _controller.toggleLock,
-                    onToggleFullscreen: _controller.toggleFullscreen,
-                    onToggleVideoFit: _controller.toggleVideoFit,
-                    onTogglePlayPause: _controller.togglePlayPause,
-                    onToggleMute: _controller.toggleMute,
-                    onSeekBy: _controller.seek.seekBy,
-                    onSeekPointerDown: _controller.seek.pointerDown,
-                    onSeekPointerMove: _controller.seek.pointerMove,
-                    onSeekPointerEnd: _controller.seek.pointerEnd,
-                    onSeekPreview: _controller.seek.preview,
-                    onHoverPreview: _controller.seek.hoverPreview,
-                    onHoverExit: _controller.seek.hoverExit,
-                    onSeekTo: (target) =>
-                        unawaited(_controller.seek.seekTo(target)),
-                    onSelectRate: _controller.selectRate,
+                if (buffering && (!showHud || _controller.locked))
+                  IgnorePointer(
+                    child: Center(
+                      child: CircularProgressIndicator(
+                        color: playerAccent(context),
+                        semanticsLabel: 'Buffering stream',
+                      ),
+                    ),
+                  ),
+                if (showHud)
+                  Focus(
+                    canRequestFocus: false,
+                    onFocusChange: _controller.setHudFocus,
+                    child: PlayerHud(
+                      title: widget.streamSource.title,
+                      subtitle: widget.streamSource.subtitle,
+                      inactiveContent: hasActiveVideo
+                          ? null
+                          : _buildVideoSurface(context),
+                      hasActiveVideo: hasActiveVideo,
+                      playing: _controller.playing,
+                      buffering: buffering,
+                      footerKey: _footerKey,
+                      onFooterSizeChanged: widget.videoViewBuilder == null
+                          ? () => _scheduleSubtitleLayout(bottomInset)
+                          : null,
+                      muted: _controller.muted,
+                      locked: _controller.locked,
+                      isFullscreen: _controller.isFullscreen,
+                      showBackButton: widget.config.showBackButton,
+                      showUrlSettings: widget.config.showUrlSettings,
+                      showFullscreenToggle:
+                          _controller.fullscreenEnabled &&
+                          !(_controller.isMobileTarget &&
+                              widget.config.fullscreenOnMobile),
+                      enableHoverPreview: !_controller.isMobilePlatform,
+                      videoFit: _controller.videoFit,
+                      position: _controller.seek.displayPosition,
+                      duration: _controller.duration,
+                      previewPosition: previewPosition,
+                      seekPreviewCue: previewPosition == null
+                          ? null
+                          : _controller.thumbnailCueAt(previewPosition),
+                      thumbnailError: previewPosition == null
+                          ? null
+                          : _controller.thumbnailError,
+                      thumbnailHeaders: widget.streamSource.httpHeaders,
+                      rate: _controller.rate,
+                      selectedQuality: _controller.tracks.selectedQuality,
+                      selectedAudio: _controller.tracks.selectedAudio,
+                      selectedSubtitle: _controller.tracks.selectedSubtitle,
+                      onBack: _controller.back,
+                      onOpenSettings: _controller.openUrlSettings,
+                      onOpenQuality: _controller.tracks.openQualityPicker,
+                      onOpenAudio: _controller.tracks.openAudioPicker,
+                      onOpenSubtitles: _controller.tracks.openSubtitlePicker,
+                      onToggleLock: _controller.toggleLock,
+                      onToggleFullscreen: _controller.toggleFullscreen,
+                      onToggleVideoFit: _controller.toggleVideoFit,
+                      onTogglePlayPause: _controller.togglePlayPause,
+                      onToggleMute: _controller.toggleMute,
+                      onSeekBy: _controller.seek.seekBy,
+                      onSeekPointerDown: _controller.seek.pointerDown,
+                      onSeekPointerMove: _controller.seek.pointerMove,
+                      onSeekPointerEnd: _controller.seek.pointerEnd,
+                      onSeekPreview: _controller.seek.preview,
+                      onHoverPreview: _controller.seek.hoverPreview,
+                      onHoverExit: _controller.seek.hoverExit,
+                      onSeekTo: (target) =>
+                          unawaited(_controller.seek.seekTo(target)),
+                      onOpenSpeed: _controller.tracks.openSpeedPicker,
+                    ),
                   ),
               ],
             ),
@@ -247,129 +279,77 @@ class _PlayerScreenState extends State<AstrioPlayer> {
     );
   }
 
+  void _scheduleSubtitleLayout(double bottomInset) {
+    if (_subtitleLayoutPending) return;
+    _subtitleLayoutPending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _subtitleLayoutPending = false;
+      if (mounted) _positionSubtitles(bottomInset);
+    });
+  }
+
+  void _positionSubtitles(double bottomInset) {
+    final video = _videoKey.currentState;
+    if (video == null) return;
+
+    final restingPadding = const SubtitleViewConfiguration().padding;
+    final footerHeight = _footerKey.currentContext?.size?.height;
+    final padding = footerHeight == null
+        ? restingPadding
+        : restingPadding.copyWith(bottom: bottomInset + footerHeight + 8);
+    if (_subtitleLayout == (video, padding)) return;
+
+    _subtitleLayout = (video, padding);
+    video.setSubtitleViewPadding(padding, duration: Duration.zero);
+  }
+
   Widget _buildVideoSurface(BuildContext context) {
-    if (_controller.loading) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CircularProgressIndicator(
-              color: playerAccent(context),
-              semanticsLabel: 'Loading HLS stream',
-            ),
-            SizedBox(height: 16),
-            Text(
-              'Loading stream…',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 15,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (_controller.error != null) {
-      return Center(
-        child: PlayerStatePanel(
-          icon: Icons.error_outline_rounded,
-          title: 'Playback unavailable',
-          message: _controller.error,
-          action: _controller.canRetry
-              ? 'Retry'
-              : (widget.config.showUrlSettings ? 'Change URL' : null),
-          onAction: _controller.canRetry
-              ? _controller.retry
-              : (widget.config.showUrlSettings
-                    ? _controller.openUrlSettings
-                    : null),
-        ),
-      );
-    }
-
-    final controller = _controller.videoController;
-    if (controller == null || _controller.activeUri == null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 68,
-                  height: 68,
-                  decoration: BoxDecoration(
-                    color: playerAccent(context).withValues(alpha: 0.14),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: playerAccent(context).withValues(alpha: 0.45),
-                    ),
-                  ),
-                  child: Icon(
-                    Icons.play_arrow_rounded,
-                    size: 36,
-                    color: playerAccent(context),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                const Text(
-                  'No stream loaded',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 22,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Supply an authorized HTTP(S) HLS stream to begin playback.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Colors.white70,
-                    fontSize: 14,
-                    height: 1.45,
-                  ),
-                ),
-                const SizedBox(height: 22),
-                if (widget.config.showUrlSettings)
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: playerAccent(context),
-                      foregroundColor: playerAccentScheme(context).onPrimary,
-                    ),
-                    onPressed: _controller.openUrlSettings,
-                    icon: const Icon(Icons.settings_rounded, size: 18),
-                    label: const Text('Enter stream URL'),
-                  ),
-              ],
+    if (!_controller.hasActiveVideo) {
+      final loading = _controller.loading;
+      final error = _controller.error;
+      final canEditUrl = widget.config.showUrlSettings;
+      final canRetry = error != null && _controller.canRetry;
+      return LayoutBuilder(
+        builder: (context, constraints) => Center(
+          child: SingleChildScrollView(
+            child: PlayerStatePanel(
+              compact: constraints.maxHeight < 210,
+              icon: loading
+                  ? null
+                  : error != null
+                  ? Icons.error_outline_rounded
+                  : Icons.link_rounded,
+              title: loading
+                  ? 'Loading stream…'
+                  : error != null
+                  ? 'Playback unavailable'
+                  : 'No stream loaded',
+              message:
+                  error ??
+                  (loading ? null : 'Open an HLS stream to start watching.'),
+              action: loading
+                  ? null
+                  : canRetry
+                  ? 'Retry'
+                  : canEditUrl
+                  ? (error == null ? 'Enter stream URL' : 'Change URL')
+                  : null,
+              onAction: canRetry
+                  ? _controller.retry
+                  : _controller.openUrlSettings,
             ),
           ),
         ),
       );
     }
 
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        Positioned.fill(
-          child:
-              widget.videoViewBuilder?.call(controller, _controller.videoFit) ??
-              Video(
-                controller: controller,
-                fit: _controller.videoFit,
-                controls: NoVideoControls,
-              ),
-        ),
-        if (_controller.buffering)
-          CircularProgressIndicator(
-            color: playerAccent(context),
-            semanticsLabel: 'Buffering stream',
-          ),
-      ],
-    );
+    final controller = _controller.videoController!;
+    return widget.videoViewBuilder?.call(controller, _controller.videoFit) ??
+        Video(
+          key: _videoKey,
+          controller: controller,
+          fit: _controller.videoFit,
+          controls: NoVideoControls,
+        );
   }
 }

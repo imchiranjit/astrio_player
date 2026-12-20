@@ -1,39 +1,73 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'player_theme.dart';
+
 class PlayerStatePanel extends StatelessWidget {
   const PlayerStatePanel({
     super.key,
     required this.icon,
     required this.title,
+    required this.compact,
     this.message,
     this.action,
     this.onAction,
   });
-  final IconData icon;
+  final IconData? icon;
   final String title;
+  final bool compact;
   final String? message, action;
   final VoidCallback? onAction;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final actionButton = onAction == null || action == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: playerAccent(context),
+                foregroundColor: playerAccentScheme(context).onPrimary,
+              ),
+              onPressed: onAction,
+              child: Text(action!),
+            ),
+          );
     return Center(
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 28),
+        padding: EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: compact ? 8 : 12,
+        ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 480),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 32, color: theme.colorScheme.onSurfaceVariant),
-              const SizedBox(height: 12),
+              if (icon == null)
+                SizedBox.square(
+                  dimension: 28,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 3,
+                    color: playerAccent(context),
+                  ),
+                )
+              else if (!compact)
+                Icon(icon, size: 28, color: theme.colorScheme.onSurfaceVariant),
+              if (icon == null || !compact) const SizedBox(height: 12),
               Semantics(
                 liveRegion: true,
                 child: Text(
                   title,
                   textAlign: TextAlign.center,
-                  style: theme.textTheme.titleMedium,
+                  style:
+                      (compact
+                              ? theme.textTheme.titleMedium
+                              : theme.textTheme.titleLarge)
+                          ?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
+              if (compact) ?actionButton,
               if (message != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
@@ -45,14 +79,7 @@ class PlayerStatePanel extends StatelessWidget {
                     ),
                   ),
                 ),
-              if (onAction != null && action != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: OutlinedButton(
-                    onPressed: onAction,
-                    child: Text(action!),
-                  ),
-                ),
+              if (!compact) ?actionButton,
             ],
           ),
         ),

@@ -5,13 +5,26 @@ ThemeData playerTheme(BuildContext context, Color? accent) {
     seedColor: const Color(0xFFA33D14),
     brightness: Brightness.dark,
   );
-  return Theme.of(context).copyWith(
+  final inherited = Theme.of(context);
+  return inherited.copyWith(
+    textTheme: inherited.textTheme.apply(
+      bodyColor: Colors.white,
+      displayColor: Colors.white,
+    ),
+    iconTheme: const IconThemeData(color: Colors.white),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(
+        foregroundColor: Colors.white,
+        minimumSize: const Size.square(48),
+        visualDensity: VisualDensity.standard,
+      ),
+    ),
+    materialTapTargetSize: MaterialTapTargetSize.padded,
     colorScheme: accent == null
         ? scheme
         : scheme.copyWith(
             primary: accent,
-            onPrimary:
-                ThemeData.estimateBrightnessForColor(accent) == Brightness.dark
+            onPrimary: accent.computeLuminance() < 0.179
                 ? Colors.white
                 : Colors.black,
           ),

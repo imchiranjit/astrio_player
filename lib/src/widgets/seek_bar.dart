@@ -34,13 +34,6 @@ class SeekBar extends StatelessWidget {
   final ValueChanged<Duration> onSeekPreview, onHoverPreview, onSeekTo;
   final VoidCallback onHoverExit;
 
-  String _formatDuration(Duration d) {
-    final hours = d.inHours;
-    final minutes = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final seconds = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return hours > 0 ? '$hours:$minutes:$seconds' : '$minutes:$seconds';
-  }
-
   @override
   Widget build(BuildContext context) {
     final durationMs = duration.inMilliseconds;
@@ -50,121 +43,110 @@ class SeekBar extends StatelessWidget {
       0,
       durationMs,
     );
-    final remaining = duration - position;
-    return Row(
-      children: [
-        Text(
-          _formatDuration(position),
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        Expanded(
-          child: SizedBox(
-            height: 48,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final previewWidth = constraints.maxWidth < 144
-                    ? constraints.maxWidth
-                    : 144.0;
-                final maxLeft = (constraints.maxWidth - previewWidth)
-                    .clamp(0.0, double.infinity)
-                    .toDouble();
-                final progress = previewMs / durationMs;
-                final previewLeft =
-                    (progress * constraints.maxWidth - previewWidth / 2)
-                        .clamp(0.0, maxLeft)
-                        .toDouble();
-                return MouseRegion(
-                  onHover: enableHoverPreview
-                      ? (event) {
-                          final fraction =
-                              (event.localPosition.dx / constraints.maxWidth)
-                                  .clamp(0.0, 1.0);
-                          onHoverPreview(
-                            Duration(
-                              milliseconds: (durationMs * fraction).round(),
-                            ),
-                          );
-                        }
-                      : null,
-                  onExit: enableHoverPreview ? (_) => onHoverExit() : null,
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      // Keep both Stack slots stable while scrubbing.
-                      // Inserting a new unkeyed Positioned before the
-                      // slider can dispose its active drag recognizer.
-                      Positioned(
-                        key: const ValueKey('seek-thumbnail'),
-                        left: previewLeft,
-                        bottom: 34,
-                        child: IgnorePointer(
-                          child:
-                              seekPreviewCue != null || thumbnailError != null
-                              ? ThumbnailPreview(
-                                  cue: seekPreviewCue,
-                                  error: thumbnailError,
-                                  position: previewPosition ?? position,
-                                  headers: thumbnailHeaders,
-                                  width: previewWidth,
-                                )
-                              : const SizedBox.shrink(),
-                        ),
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    return SizedBox(
+      height: 48,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          if (width <= 0) return const SizedBox.shrink();
+          final inset = width >= 48 ? 16.0 : 0.0;
+          final trackWidth = width - 2 * inset;
+          final previewWidth = width.clamp(0.0, 144.0).toDouble();
+          final progress = previewMs / durationMs;
+          final previewX = inset + (rtl ? 1 - progress : progress) * trackWidth;
+          return MouseRegion(
+            onHover: enableHoverPreview
+                ? (event) {
+                    final fraction =
+                        ((event.localPosition.dx - inset) / trackWidth).clamp(
+                          0.0,
+                          1.0,
+                        );
+                    onHoverPreview(
+                      Duration(
+                        milliseconds:
+                            (durationMs * (rtl ? 1 - fraction : fraction))
+                                .round(),
                       ),
-                      Positioned.fill(
-                        key: const ValueKey('seek-slider'),
-                        child: Align(
-                          alignment: Alignment.center,
-                          child: SliderTheme(
-                            data: SliderTheme.of(context).copyWith(
-                              activeTrackColor: playerAccent(context),
-                              inactiveTrackColor: Colors.white24,
-                              thumbColor: playerAccent(context),
-                              overlayColor: playerAccent(context)
-                                  .withValues(alpha: 0.2),
-                              trackHeight: 3,
-                              thumbShape: const RoundSliderThumbShape(
-                                enabledThumbRadius: 6,
-                              ),
-                            ),
-                            child: Listener(
-                              onPointerDown: onSeekPointerDown,
-                              onPointerMove: onSeekPointerMove,
-                              onPointerUp: onSeekPointerEnd,
-                              onPointerCancel: onSeekPointerEnd,
-                              child: Slider(
-                                value: positionMs.toDouble(),
-                                max: durationMs.toDouble(),
-                                onChanged: (next) => onSeekPreview(
-                                  Duration(milliseconds: next.round()),
-                                ),
-                                onChangeEnd: (next) => onSeekTo(
-                                  Duration(milliseconds: next.round()),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+                    );
+                  }
+                : null,
+            onExit: enableHoverPreview ? (_) => onHoverExit() : null,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                // Leave this slot in place to preserve the active slider drag.
+                Positioned(
+                  left: (previewX - previewWidth / 2)
+                      .clamp(0.0, width - previewWidth)
+                      .toDouble(),
+                  bottom: 44,
+                  child: IgnorePointer(
+                    child:
+                        previewPosition != null &&
+                            (seekPreviewCue != null || thumbnailError != null)
+                        ? ThumbnailPreview(
+                            cue: seekPreviewCue,
+                            error: thumbnailError,
+                            position: previewPosition!,
+                            headers: thumbnailHeaders,
+                            width: previewWidth,
+                          )
+                        : const SizedBox.shrink(),
                   ),
-                );
-              },
+                ),
+                Positioned.fill(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      activeTrackColor: playerAccent(context),
+                      inactiveTrackColor: Colors.white54,
+                      thumbColor: playerAccent(context),
+                      overlayColor: playerAccent(context)
+                          .withValues(alpha: 0.2),
+                      trackHeight: 4,
+                      thumbShape: const RoundSliderThumbShape(
+                        enabledThumbRadius: 6,
+                      ),
+                    ),
+                    child: Listener(
+                      onPointerDown: onSeekPointerDown,
+                      onPointerMove: onSeekPointerMove,
+                      onPointerUp: onSeekPointerEnd,
+                      onPointerCancel: onSeekPointerEnd,
+                      child: Semantics(
+                        label: 'Playback position',
+                        child: Slider(
+                          padding: EdgeInsets.symmetric(horizontal: inset),
+                          value: positionMs.toDouble(),
+                          max: durationMs.toDouble(),
+                          semanticFormatterCallback: (value) =>
+                              formatPlaybackTime(
+                                Duration(milliseconds: value.round()),
+                              ),
+                          onChanged: (value) => onSeekPreview(
+                            Duration(milliseconds: value.round()),
+                          ),
+                          onChangeEnd: (value) =>
+                              onSeekTo(Duration(milliseconds: value.round())),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
-        ),
-        Text(
-          '-${_formatDuration(remaining < Duration.zero ? Duration.zero : remaining)}',
-          style: const TextStyle(
-            color: Colors.white70,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ],
+          );
+        },
+      ),
     );
   }
+}
+
+String formatPlaybackTime(Duration value) {
+  if (value < Duration.zero) value = Duration.zero;
+  final hours = value.inHours;
+  final minutes = value.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final seconds = value.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return hours > 0 ? '$hours:$minutes:$seconds' : '$minutes:$seconds';
 }

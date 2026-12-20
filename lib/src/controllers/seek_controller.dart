@@ -46,7 +46,7 @@ class SeekController {
   }
 
   void _onSeekPointerDown(PointerDownEvent event) {
-    if (!_session._isMobilePlatform || _seekPointer != null) return;
+    if (_seekPointer != null) return;
     _seekPointer = event.pointer;
     _seekStartX = event.position.dx;
     _session._hideTimer?.cancel();
