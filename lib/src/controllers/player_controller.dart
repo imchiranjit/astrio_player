@@ -174,6 +174,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   );
 
   void _invalidateOperations() {
+    _track._stopAdaptation();
     _track._cancelReadyWait?.call();
     _host._hostTimeoutTimer?.cancel();
     _host._stallTimer?.cancel();
@@ -593,6 +594,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         }
         if (!_current(generation, created.player)) return;
         _update(() => _loading = false);
+        _track._startAdaptation(generation);
         unawaited(_track._refreshAutoTrackIds(generation));
         _scheduleAutoHide();
       } on Object catch (error) {
@@ -811,6 +813,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         _track._hlsAudioRenditions = audioRenditions;
         _track._hlsSubtitleRenditions = subtitleRenditions;
       });
+      _track._startAdaptation(generation);
     } on Object {
       // If manifest prefetch fails, fall back to media_kit's detected tracks.
     }

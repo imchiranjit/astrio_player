@@ -168,6 +168,7 @@ headers and hosts collections as immutable; do not mutate them in place.
 | hwdec | null | Override decoder; default Linux vaapi-copy, elsewhere auto-safe |
 | diskCache | true | Store native packet cache in the application cache directory |
 | cacheSizeBytes | 134217728 | Forward and backward cache limits each, bytes |
+| enableAdaptiveBitrate | true | Adjust quality during native HLS playback in Auto mode |
 | debugLogging | false | Enable detailed native player diagnostics |
 
 Configuration settings related to native engine initialization apply on a
@@ -223,8 +224,16 @@ The package does not contain your catalog backend or old /home route.
 Native behaviors depend on the version of libmpv/FFmpeg, supported codecs,
 graphics device and platform permissions. Disk caching stores temporary
 player packets, not a permanent offline download. MPV's automatic quality
-selection is preserved; this version does not implement throughput-driven
-native adaptive bitrate switching.
+selection chooses the starting quality. During playback, **Auto** lowers
+quality when the buffer is draining or playback stalls and raises it after
+the buffer stays healthy. This works on seekable native HLS streams with
+multiple advertised bitrates and bitrate metadata exposed by mpv.
+Each switch reopens the master playlist, resumes at the previous position,
+and reapplies available track selections. You may see a brief interruption.
+Choosing a quality manually pauses adaptation. Set
+`AstrioPlayerConfig(enableAdaptiveBitrate: false)`
+to use mpv's default selection without adaptive switching. On web, **Auto**
+uses the browser's HLS playback behavior.
 
 Official references:
 - https://docs.flutter.dev/packages-and-plugins/developing-packages

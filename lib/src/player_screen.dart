@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -17,6 +18,7 @@ import 'models/hls_variant.dart';
 import 'models/hls_rendition.dart';
 import 'models/vtt_thumbnail_cue.dart';
 import 'services/hls_manifest_service.dart';
+import 'services/hls_adaptation.dart';
 import 'services/stream_uri_service.dart';
 import 'services/thumbnail_service.dart';
 import 'services/native_player_properties.dart';

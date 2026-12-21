@@ -17,6 +17,7 @@ class AstrioPlayerConfig {
     this.hwdec,
     this.diskCache = true,
     this.cacheSizeBytes = 128 * 1024 * 1024,
+    this.enableAdaptiveBitrate = true,
     this.debugLogging = false,
   }) : assert(cacheSizeBytes > 0);
 
@@ -40,5 +41,9 @@ class AstrioPlayerConfig {
 
   /// Native forward and backward demuxer limits, in bytes, each.
   final int cacheSizeBytes;
+
+  /// Adapt native HLS quality when the player is set to Auto.
+  final bool enableAdaptiveBitrate;
+
   final bool debugLogging;
 }
