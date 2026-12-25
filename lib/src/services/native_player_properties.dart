@@ -1,6 +1,5 @@
 import 'package:media_kit/media_kit.dart';
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
 
 import 'native_player_properties_stub.dart'
     if (dart.library.io) 'native_player_properties_io.dart'
@@ -15,57 +14,40 @@ Future<void> setNativePlayerProperty(
   String value,
 ) => platform.setNativePlayerProperty(player, name, value);
 
+/// The controller serializes operations for each player. Opening or retiring
+/// one native player must not hold media_kit's lock for every other player.
+Future<void> openPlayer(Player player, Media media, {bool play = true}) =>
+    platform.openPlayer(player, media, play: play);
+
+Future<void> disposePlayer(Player player) => platform.disposePlayer(player);
+
 /// Configure the native playback engine before opening a source.
 /// Web uses its browser playback engine instead.
 Future<void> configureNativePlayer(
   Player player, {
-  required bool Function() isCurrent,
-  required bool diskCache,
+  required int cacheSizeBytes,
 }) async {
-  // media_kit enables on-disk caching by default. libmpv may have
-  // no implicit cache directory in embedded mode, so provide the
-  // platform's writable application cache directory explicitly.
-  // Do this for every native player before opening any media.
-  if (!kIsWeb && player.platform is NativePlayer && !diskCache) {
-    try {
+  if (!kIsWeb && player.platform is NativePlayer) {
+    // media_kit defaults to mpv's append-only file cache. The demuxer limits
+    // constrain packet queues in memory, but cannot constrain that file.
+    await setNativePlayerProperty(player, 'cache-on-disk', 'no');
+    final diskCache = await readNativePlayerProperty(
+      player,
+      'options/cache-on-disk',
+    );
+    if (diskCache == 'no') {
+      final limit = cacheSizeBytes.toString();
+      await setNativePlayerProperty(player, 'demuxer-max-bytes', limit);
+      await setNativePlayerProperty(player, 'demuxer-max-back-bytes', limit);
       await setNativePlayerProperty(player, 'cache', 'yes');
-      await setNativePlayerProperty(player, 'cache-on-disk', 'no');
-    } on Object catch (error) {
-      debugPrint('[Player] Memory cache configuration failed: $error');
-    }
-  }
-  if (!kIsWeb && player.platform is NativePlayer && diskCache) {
-    try {
-      final cacheDir = await getApplicationCacheDirectory();
-      await cacheDir.create(recursive: true);
-      if (!isCurrent()) return;
-
-      await setNativePlayerProperty(player, 'cache', 'yes');
-      await setNativePlayerProperty(player, 'demuxer-cache-dir', cacheDir.path);
-      await setNativePlayerProperty(player, 'cache-on-disk', 'yes');
-
-      // NativePlayer.setProperty does not expose mpv's return code,
-      // so check the actual configuration rather than assuming success.
-      final diskCache = await readNativePlayerProperty(
-        player,
-        'options/cache-on-disk',
-      );
-      final configuredDir = await readNativePlayerProperty(
-        player,
-        'options/demuxer-cache-dir',
-      );
-      if (diskCache != 'yes' || configuredDir != cacheDir.path) {
-        debugPrint(
-          '[Player] Disk cache configuration could not be verified '
-          '(enabled: $diskCache, directory: $configuredDir).',
-        );
-      } else {
-        debugPrint('[Player] Disk cache configured: $configuredDir');
+    } else {
+      // If an embedded build does not accept cache-on-disk, disable caching
+      // before opening media rather than leaving its file cache active.
+      await setNativePlayerProperty(player, 'cache', 'no');
+      if (await readNativePlayerProperty(player, 'options/cache') != 'no') {
+        throw StateError('Could not disable the native disk cache');
       }
-    } on Object catch (error) {
-      // Do not disable disk caching or stop playback solely because
-      // the cache directory could not be configured.
-      debugPrint('[Player] Disk cache configuration failed: $error');
+      debugPrint('[Player] Native packet cache disabled');
     }
   }
   // This screen receives HLS URLs only. Their extensions (and the

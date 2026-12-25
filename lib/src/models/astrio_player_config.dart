@@ -15,7 +15,8 @@ class AstrioPlayerConfig {
     this.restoreSystemUiMode = SystemUiMode.edgeToEdge,
     this.enableHardwareAcceleration = true,
     this.hwdec,
-    this.diskCache = true,
+    @Deprecated('Packet caching always uses memory. Remove this argument.')
+    bool diskCache = false,
     this.cacheSizeBytes = 128 * 1024 * 1024,
     this.enableAdaptiveBitrate = true,
     this.debugLogging = false,
@@ -37,9 +38,10 @@ class AstrioPlayerConfig {
 
   /// Override media_kit hwdec, e.g. 'vaapi-copy', 'auto-safe' or 'no'.
   final String? hwdec;
-  final bool diskCache;
+  @Deprecated('Packet caching always uses memory.')
+  bool get diskCache => false;
 
-  /// Native forward and backward demuxer limits, in bytes, each.
+  /// Native forward and backward in-memory demuxer limits, in bytes, each.
   final int cacheSizeBytes;
 
   /// Adapt native HLS quality when the player is set to Auto.

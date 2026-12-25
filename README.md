@@ -33,8 +33,8 @@ dependencies:
 ```
 
 Run `flutter pub get` in the consuming app. The player dependencies (media_kit,
-media_kit_video, media_kit_libs_video, dio, flutter_fullscreen, material_ui and
-path_provider) are resolved transitively. The host does not need to copy any
+media_kit_video, media_kit_libs_video, dio, flutter_fullscreen and material_ui)
+are resolved transitively. The host does not need to copy any
 controller or widget files. On this Flutter SDK the general-purpose material_ui
 package is the supported Material widget library.
 
@@ -88,7 +88,6 @@ AstrioPlayer(
   config: const AstrioPlayerConfig(
     showBackButton: true,
     fullscreenOnMobile: true,
-    diskCache: true,
     cacheSizeBytes: 128 * 1024 * 1024,
   ),
 )
@@ -138,15 +137,17 @@ Use only one fullscreen-owning player at a time.
 | vttUri | Uri? | Optional |
 | spriteUri | Uri? | Optional |
 | httpHeaders | Map<String, String> | Empty |
+| httpHeadersByOrigin | Map<Uri, Map<String, String>> | Empty |
 | alternativeHosts | List<String> | Empty |
 
-The attached original model is retained in name and field structure. The two
-thumbnail URIs are nullable and no third-party Origin/Referer/User-Agent
-defaults are built in. The host may pass its own headers explicitly,
-including authorized bearer tokens or cookies. Use HTTPS, provide only
-trusted backup/CDN/thumbnail origins, and avoid exposing sensitive headers
-in logs. Browsers cannot set all headers on HTML media elements: CORS,
-browser-managed headers, credentials and autoplay policies still apply.
+`httpHeaders` applies to the video's exact scheme, host, and port. To give a
+backup, subtitle server, or thumbnail CDN its own headers, add an entry in
+`httpHeadersByOrigin`. An explicit entry replaces the default headers for
+that origin. For app-managed fetches, native redirects resolve the headers
+again at each hop. On web, app-managed requests with custom headers require a
+URL that responds directly. Nested media requests issued by mpv or browser
+playback are governed by those engines. Use trusted playlist and media
+origins for authenticated playback.
 
 Pass a new StreamSource to the existing widget to reload if the media URL,
 thumbnail URLs, headers or host alternatives change. Changing only the title
@@ -166,8 +167,7 @@ headers and hosts collections as immutable; do not mutate them in place.
 | restoreSystemUiMode | edgeToEdge | System UI mode to restore |
 | enableHardwareAcceleration | true | Prefer hardware renderer/decoder |
 | hwdec | null | Override decoder; default Linux vaapi-copy, elsewhere auto-safe |
-| diskCache | true | Store native packet cache in the application cache directory |
-| cacheSizeBytes | 134217728 | Forward and backward cache limits each, bytes |
+| cacheSizeBytes | 134217728 | In-memory forward and backward packet cache limits, in bytes per direction |
 | enableAdaptiveBitrate | true | Adjust quality during native HLS playback in Auto mode |
 | debugLogging | false | Enable detailed native player diagnostics |
 
@@ -222,14 +222,25 @@ The package does not contain your catalog backend or old /home route.
   need browser-compatible server delivery. Do not weaken browser security.
 
 Native behaviors depend on the version of libmpv/FFmpeg, supported codecs,
-graphics device and platform permissions. Disk caching stores temporary
-player packets, not a permanent offline download. MPV's automatic quality
-selection chooses the starting quality. During playback, **Auto** lowers
-quality when the buffer is draining or playback stalls and raises it after
-the buffer stays healthy. This works on seekable native HLS streams with
-multiple advertised bitrates and bitrate metadata exposed by mpv.
-Each switch reopens the master playlist, resumes at the previous position,
-and reapplies available track selections. You may see a brief interruption.
+graphics device and platform permissions. Native HLS packet caching uses
+memory, so there is no playback cache file that grows during a long session.
+The default budget is 128 MiB per direction. Hosts can reduce
+`cacheSizeBytes` to trade cache size for memory use. The legacy
+`diskCache` argument is deprecated. For seekable native HLS
+VOD with a recognized bitrate ladder, **Auto** starts at the lowest bitrate
+when the first two renditions support an aligned switch. It starts in the
+middle of the ladder when that check fails. Auto lowers quality as the buffer
+drains and waits longer before retrying a quality that caused another stall.
+During normal playback, Auto switches compatible renditions at the next
+aligned segment without reopening the master playlist. The change is
+scheduled inside that segment to account for mpv's preroll. If playback is
+already stalled, Auto can downgrade immediately by reopening the stream
+and holding the last picture when the video output can capture it.
+A custom `manifestFetcher` must supply both the master and variant media
+playlists for scheduled switches.
+Live streams use the playback engine's selection. When recovering a live
+stream, the player opens at the engine's default live position because the
+old DVR offset may refer to different content in the new window.
 Choosing a quality manually pauses adaptation. Set
 `AstrioPlayerConfig(enableAdaptiveBitrate: false)`
 to use mpv's default selection without adaptive switching. On web, **Auto**
@@ -269,7 +280,7 @@ analysis of the package and example; 12 standalone parser regression checks.
 Widget and model tests are included; the Flutter test runner was blocked
 by the sandbox denying its localhost server socket, so these tests could not
 execute. Actual live playback, hardware acceleration,
-track switches, disk cache writes and platform runner builds need to be
+track switches and platform runner builds need to be
 verified on a device. No integration with the original project was attempted
 or applied.
 

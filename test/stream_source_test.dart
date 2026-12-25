@@ -22,11 +22,32 @@ void main() {
     expect(source.httpHeaders['Authorization'], 'Bearer test-token');
   });
 
-  test('default configuration keeps disk caching and GPU acceleration', () {
+  test('default configuration keeps the cache budget and GPU acceleration', () {
     const config = AstrioPlayerConfig();
-    expect(config.diskCache, isTrue);
     expect(config.enableHardwareAcceleration, isTrue);
     expect(config.cacheSizeBytes, 128 * 1024 * 1024);
     expect(config.fullscreenOnMobile, isFalse);
+  });
+
+  test('request headers match the exact configured scheme, host, and port', () {
+    final source = StreamSource.fromUrl(
+      'https://video.test/master.m3u8',
+      httpHeaders: const {'X-Origin': 'video'},
+      httpHeadersByOrigin: {
+        Uri.parse('https://cdn.test:8443'): const {'X-Origin': 'cdn'},
+      },
+    );
+    expect(source.headersFor(Uri.parse('https://video.test/chunk.ts')), {
+      'X-Origin': 'video',
+    });
+    expect(source.headersFor(Uri.parse('https://cdn.test:8443/chunk.ts')), {
+      'X-Origin': 'cdn',
+    });
+    expect(source.headersFor(Uri.parse('http://video.test/chunk.ts')), isEmpty);
+    expect(source.headersFor(Uri.parse('https://cdn.test/chunk.ts')), isEmpty);
+    expect(
+      source.headersFor(Uri.parse('https://other.video.test/chunk.ts')),
+      isEmpty,
+    );
   });
 }

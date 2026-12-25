@@ -37,14 +37,24 @@ void main() {
   test('uses repeated stalls even when buffer duration is unavailable', () {
     expect(sample(2, buffering: true), isNull);
     expect(sample(4, buffering: true), 1000000);
-    adaptation.switched(const Duration(seconds: 4), success: true);
+    adaptation.switched(
+      const Duration(seconds: 4),
+      from: 2400000,
+      to: 1000000,
+      success: true,
+    );
     expect(sample(6, active: 1000000, buffering: true), isNull);
     expect(sample(8, active: 1000000, buffering: true), isNull);
     expect(sample(10, active: 1000000, buffering: true), 400000);
   });
 
   test('waits for sustained recovery before probing the next quality', () {
-    adaptation.switched(const Duration(seconds: 8), success: true);
+    adaptation.switched(
+      const Duration(seconds: 8),
+      from: 1000000,
+      to: 400000,
+      success: true,
+    );
     expect(sample(32, active: 400000, buffer: 14), isNull);
     expect(sample(34, active: 400000, buffer: 11), isNull);
     expect(sample(36, active: 400000, buffer: 13), isNull);
@@ -53,9 +63,34 @@ void main() {
   });
 
   test('backs off after a failed switch', () {
-    adaptation.switched(const Duration(seconds: 4), success: false);
+    adaptation.switched(
+      const Duration(seconds: 4),
+      from: 2400000,
+      to: 1000000,
+      success: false,
+    );
     expect(sample(6, buffering: true), isNull);
     expect(sample(8, buffering: true), isNull);
     expect(sample(34, buffering: true), 1000000);
+  });
+
+  test('delays another upgrade after the higher quality drains the buffer', () {
+    adaptation.switched(
+      const Duration(seconds: 12),
+      from: 400000,
+      to: 1000000,
+      success: true,
+    );
+    adaptation.switched(
+      const Duration(seconds: 20),
+      from: 1000000,
+      to: 400000,
+      success: true,
+    );
+    expect(sample(48, active: 400000, buffer: 15), isNull);
+    expect(sample(50, active: 400000, buffer: 15), isNull);
+    expect(sample(52, active: 400000, buffer: 15), isNull);
+    expect(sample(138, active: 400000, buffer: 15), isNull);
+    expect(sample(140, active: 400000, buffer: 15), 1000000);
   });
 }

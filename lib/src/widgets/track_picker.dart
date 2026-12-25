@@ -19,7 +19,7 @@ class TrackPicker {
       isScrollControlled: true,
       showDragHandle: true,
       constraints: const BoxConstraints(maxWidth: 560),
-      backgroundColor: const Color(0xff14181d),
+      backgroundColor: playerPanelColor,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
@@ -33,45 +33,39 @@ class TrackPicker {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
+                  Text(title, style: Theme.of(context).textTheme.titleLarge),
                   const SizedBox(height: 12),
                   Flexible(
-                    child: ListView(
+                    child: ListView.builder(
                       shrinkWrap: true,
-                      children: [
-                        for (final option in options)
-                          ListTile(
-                            selected: isSelected(option),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            title: Text(
-                              labelOf(option),
-                              style: TextStyle(
-                                color: isSelected(option)
-                                    ? playerAccent(context)
-                                    : Colors.white,
-                                fontWeight: isSelected(option)
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                              ),
-                            ),
-                            trailing: isSelected(option)
-                                ? Icon(
-                                    Icons.check_rounded,
-                                    color: playerAccent(context),
-                                  )
-                                : null,
-                            onTap: () => Navigator.of(context).pop(option),
+                      itemCount: options.length,
+                      itemBuilder: (context, index) {
+                        final option = options[index];
+                        final selected = isSelected(option);
+                        return ListTile(
+                          selected: selected,
+                          selectedTileColor: const Color(0xff26394c),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                      ],
+                          title: Text(
+                            labelOf(option),
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                          trailing: selected
+                              ? Icon(
+                                  Icons.check_rounded,
+                                  color: playerAccent(context),
+                                )
+                              : null,
+                          onTap: () => Navigator.of(context).pop(option),
+                        );
+                      },
                     ),
                   ),
                 ],

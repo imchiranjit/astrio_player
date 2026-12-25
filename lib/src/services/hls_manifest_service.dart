@@ -1,9 +1,9 @@
-import 'package:dio/dio.dart';
 import 'package:media_kit/media_kit.dart';
 
 import '../models/hls_variant.dart';
 import '../models/hls_rendition.dart';
 import 'stream_uri_service.dart';
+import 'scoped_http.dart';
 
 Map<String, String> _parseHlsAttributes(String source) {
   final attributes = <String, String>{};
@@ -172,6 +172,7 @@ List<HlsVariant> parseHlsMasterPlaylist(String content, Uri baseUri) {
         height: resMatch != null ? int.tryParse(resMatch.group(2)!) : null,
         bandwidth: bwMatch != null ? int.tryParse(bwMatch.group(1)!) : null,
         name: nameMatch?.group(1),
+        codecs: _parseHlsAttributes(attrs)['CODECS'],
       ),
     );
   }
@@ -188,6 +189,22 @@ typedef HlsManifestFetcher = Future<String?> Function(
   Map<String, String> headers,
 );
 
+enum HlsTimeline { unknown, live, vod }
+
+/// A master playlist does not describe the lifetime of its media playlists.
+HlsTimeline classifyHlsTimeline(String content) {
+  final lines = content.split(RegExp(r'\r?\n')).map((line) => line.trim());
+  if (!lines.any((line) => line.startsWith('#EXT-X-TARGETDURATION:'))) {
+    return HlsTimeline.unknown;
+  }
+  return lines.any(
+        (line) =>
+            line == '#EXT-X-ENDLIST' || line == '#EXT-X-PLAYLIST-TYPE:VOD',
+      )
+      ? HlsTimeline.vod
+      : HlsTimeline.live;
+}
+
 /// Fetches manifests without owning player state. Parsing also works offline.
 class HlsManifestService {
   const HlsManifestService();
@@ -197,20 +214,23 @@ class HlsManifestService {
     Map<String, String> headers, {
     HlsManifestFetcher? fetcher,
   }) async {
-    if (fetcher != null) return fetcher(uri, headers);
-    final dio = Dio(
-      BaseOptions(
-        connectTimeout: const Duration(seconds: 6),
-        receiveTimeout: const Duration(seconds: 6),
-        responseType: ResponseType.plain,
-        headers: headers,
-      ),
+    final result = await fetchResolved(
+      uri,
+      (target) => sameUriOrigin(uri, target) ? headers : const {},
+      fetcher: fetcher,
     );
-    try {
-      final response = await dio.getUri<String>(uri);
-      return response.data;
-    } finally {
-      dio.close(force: true);
+    return result?.body;
+  }
+
+  Future<({String body, Uri uri})?> fetchResolved(
+    Uri uri,
+    Map<String, String> Function(Uri) headersFor, {
+    HlsManifestFetcher? fetcher,
+  }) async {
+    if (fetcher != null) {
+      final body = await fetcher(uri, headersFor(uri));
+      return body == null ? null : (body: body, uri: uri);
     }
+    return ScopedHttp(headersFor).text(uri);
   }
 }

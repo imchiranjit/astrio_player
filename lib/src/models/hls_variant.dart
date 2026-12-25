@@ -5,6 +5,7 @@ class HlsVariant {
     this.height,
     this.bandwidth,
     this.name,
+    this.codecs,
   });
 
   final Uri uri;
@@ -12,6 +13,7 @@ class HlsVariant {
   final int? height;
   final int? bandwidth;
   final String? name;
+  final String? codecs;
 
   String get label {
     if (height != null && height! > 0) {

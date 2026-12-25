@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
-import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -19,8 +19,11 @@ import 'models/hls_rendition.dart';
 import 'models/vtt_thumbnail_cue.dart';
 import 'services/hls_manifest_service.dart';
 import 'services/hls_adaptation.dart';
+import 'services/hls_segments.dart';
+import 'services/scoped_http.dart';
 import 'services/stream_uri_service.dart';
 import 'services/thumbnail_service.dart';
+import 'services/web_caption_tracks.dart';
 import 'services/native_player_properties.dart';
 import 'widgets/player_theme.dart';
 import 'widgets/player_hud.dart';
@@ -81,6 +84,9 @@ class _PlayerScreenState extends State<AstrioPlayer> {
   late final PlayerController _controller;
   final _videoKey = GlobalKey<VideoState>();
   final _footerKey = GlobalKey();
+  final _playerFocus = FocusNode(debugLabel: 'Video player');
+  Timer? _seekFeedbackTimer;
+  bool? _seekFeedbackForward;
   (VideoState, EdgeInsets)? _subtitleLayout;
   bool _subtitleLayoutPending = false;
 
@@ -105,7 +111,12 @@ class _PlayerScreenState extends State<AstrioPlayer> {
         old.vttUri != next.vttUri ||
         old.spriteUri != next.spriteUri ||
         !listEquals(old.alternativeHosts, next.alternativeHosts) ||
-        !mapEquals(old.httpHeaders, next.httpHeaders)) {
+        !mapEquals(old.httpHeaders, next.httpHeaders) ||
+        old.httpHeadersByOrigin.length != next.httpHeadersByOrigin.length ||
+        old.httpHeadersByOrigin.entries.any(
+          (entry) =>
+              !mapEquals(entry.value, next.httpHeadersByOrigin[entry.key]),
+        )) {
       _controller.replaceSource();
     }
   }
@@ -116,6 +127,8 @@ class _PlayerScreenState extends State<AstrioPlayer> {
 
   @override
   void dispose() {
+    _seekFeedbackTimer?.cancel();
+    _playerFocus.dispose();
     _controller.removeListener(_refresh);
     _controller.dispose();
     super.dispose();
@@ -127,7 +140,134 @@ class _PlayerScreenState extends State<AstrioPlayer> {
       data: playerTheme(context, widget.config.accentColor),
       child: Material(
         color: Colors.black,
-        child: Builder(builder: _buildPlayer),
+        child: Builder(
+          builder: (context) => Focus(
+            focusNode: _playerFocus,
+            onFocusChange: (hasFocus) {
+              if (hasFocus && _playerFocus.hasPrimaryFocus) {
+                _controller.interact();
+              }
+            },
+            onKeyEvent: _handlePlayerKey,
+            child: _buildPlayer(context),
+          ),
+        ),
+      ),
+    );
+  }
+
+  KeyEventResult _handlePlayerKey(FocusNode node, KeyEvent event) {
+    if (!_controller.hasActiveVideo ||
+        _controller.locked ||
+        event is KeyUpEvent ||
+        HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.keyJ ||
+        key == LogicalKeyboardKey.keyL) {
+      final arrow =
+          key == LogicalKeyboardKey.arrowLeft ||
+          key == LogicalKeyboardKey.arrowRight;
+      if (arrow && !node.hasPrimaryFocus) return KeyEventResult.ignored;
+      final seconds = arrow ? 5 : 10;
+      final forward =
+          key == LogicalKeyboardKey.arrowRight ||
+          key == LogicalKeyboardKey.keyL;
+      unawaited(
+        _controller.seek.seekBy(
+          Duration(seconds: forward ? seconds : -seconds),
+        ),
+      );
+      return KeyEventResult.handled;
+    }
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+
+    switch (key) {
+      case LogicalKeyboardKey.space when node.hasPrimaryFocus:
+      case LogicalKeyboardKey.keyK:
+        unawaited(_controller.togglePlayPause());
+      case LogicalKeyboardKey.keyM:
+        unawaited(_controller.toggleMute());
+      case LogicalKeyboardKey.keyF when _controller.fullscreenEnabled:
+      case LogicalKeyboardKey.escape
+          when _controller.fullscreenEnabled && _controller.isFullscreen:
+        _controller.toggleFullscreen();
+      case LogicalKeyboardKey.keyC when _controller.tracks.captionsAvailable:
+        unawaited(_controller.tracks.toggleCaptions());
+      default:
+        return KeyEventResult.ignored;
+    }
+    _controller.interact();
+    return KeyEventResult.handled;
+  }
+
+  Widget _videoGestureZone({required bool forward}) {
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTapUp: (details) {
+          if (details.kind == PointerDeviceKind.mouse && !_controller.locked) {
+            _playerFocus.requestFocus();
+            _controller.interact();
+            unawaited(_controller.togglePlayPause());
+          } else {
+            _controller.toggleHud();
+          }
+        },
+        onDoubleTap: _controller.locked
+            ? null
+            : _controller.isMobilePlatform
+            ? (_controller.duration > Duration.zero
+                  ? () => _showTouchSeek(forward)
+                  : null)
+            : _controller.fullscreenEnabled
+            ? _controller.toggleFullscreen
+            : null,
+      ),
+    );
+  }
+
+  void _showTouchSeek(bool forward) {
+    if (_controller.duration <= Duration.zero) return;
+    _seekFeedbackTimer?.cancel();
+    setState(() => _seekFeedbackForward = forward);
+    _seekFeedbackTimer = Timer(const Duration(milliseconds: 650), () {
+      if (mounted) setState(() => _seekFeedbackForward = null);
+    });
+    unawaited(_controller.seek.seekBy(Duration(seconds: forward ? 10 : -10)));
+  }
+
+  Widget _touchSeekFeedback(bool forward) {
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: Align(
+          alignment: Alignment(forward ? 0.62 : -0.62, 0),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: const Color(0xee192331),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    forward
+                        ? Icons.forward_10_rounded
+                        : Icons.replay_10_rounded,
+                  ),
+                  const Text('10 seconds'),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -135,8 +275,14 @@ class _PlayerScreenState extends State<AstrioPlayer> {
   Widget _buildPlayer(BuildContext context) {
     final hasActiveVideo = _controller.hasActiveVideo;
     final showHud = _controller.hudVisible || !hasActiveVideo;
+    final switchFrame = _controller.tracks.switchFrame;
+    final qualitySwitchBuffering =
+        hasActiveVideo && _controller.qualitySwitchBuffering;
     final buffering = hasActiveVideo && _controller.buffering;
     final previewPosition = _controller.seek.previewPosition;
+    final previewCue = previewPosition == null
+        ? null
+        : _controller.thumbnailCueAt(previewPosition);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     if (hasActiveVideo && widget.videoViewBuilder == null) {
       _scheduleSubtitleLayout(bottomInset);
@@ -168,46 +314,20 @@ class _PlayerScreenState extends State<AstrioPlayer> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                if (hasActiveVideo) _buildVideoSurface(context),
+                if (_controller.hasVideoSurface) _buildVideoSurface(),
+                if (hasActiveVideo && switchFrame != null)
+                  IgnorePointer(
+                    child: RawImage(
+                      image: switchFrame,
+                      fit: _controller.videoFit,
+                    ),
+                  ),
                 if (hasActiveVideo)
                   Row(
                     children: [
-                      Expanded(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.translucent,
-                          onTap: _controller.toggleHud,
-                          onDoubleTap:
-                              !_controller.isMobilePlatform ||
-                                  _controller.locked
-                              ? null
-                              : () => _controller.seek.seekBy(
-                                  const Duration(seconds: -10),
-                                ),
-                        ),
-                      ),
-                      Expanded(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.translucent,
-                          onTap: _controller.toggleHud,
-                          onDoubleTap:
-                              !_controller.isMobilePlatform ||
-                                  _controller.locked
-                              ? null
-                              : () => _controller.seek.seekBy(
-                                  const Duration(seconds: 10),
-                                ),
-                        ),
-                      ),
+                      _videoGestureZone(forward: false),
+                      _videoGestureZone(forward: true),
                     ],
-                  ),
-                if (buffering && (!showHud || _controller.locked))
-                  IgnorePointer(
-                    child: Center(
-                      child: CircularProgressIndicator(
-                        color: playerAccent(context),
-                        semanticsLabel: 'Buffering stream',
-                      ),
-                    ),
                   ),
                 if (showHud)
                   Focus(
@@ -218,10 +338,10 @@ class _PlayerScreenState extends State<AstrioPlayer> {
                       subtitle: widget.streamSource.subtitle,
                       inactiveContent: hasActiveVideo
                           ? null
-                          : _buildVideoSurface(context),
+                          : _buildInactivePanel(context),
                       hasActiveVideo: hasActiveVideo,
                       playing: _controller.playing,
-                      buffering: buffering,
+                      buffering: buffering && !qualitySwitchBuffering,
                       footerKey: _footerKey,
                       onFooterSizeChanged: widget.videoViewBuilder == null
                           ? () => _scheduleSubtitleLayout(bottomInset)
@@ -239,14 +359,16 @@ class _PlayerScreenState extends State<AstrioPlayer> {
                       videoFit: _controller.videoFit,
                       position: _controller.seek.displayPosition,
                       duration: _controller.duration,
+                      bufferedPosition: _controller.bufferedPosition,
+                      isLiveStream: _controller.isLiveStream,
                       previewPosition: previewPosition,
-                      seekPreviewCue: previewPosition == null
-                          ? null
-                          : _controller.thumbnailCueAt(previewPosition),
+                      seekPreviewCue: previewCue,
                       thumbnailError: previewPosition == null
                           ? null
                           : _controller.thumbnailError,
-                      thumbnailHeaders: widget.streamSource.httpHeaders,
+                      thumbnailHeaders: previewCue == null
+                          ? const {}
+                          : widget.streamSource.headersFor(previewCue.imageUri),
                       rate: _controller.rate,
                       selectedQuality: _controller.tracks.selectedQuality,
                       selectedAudio: _controller.tracks.selectedAudio,
@@ -271,6 +393,37 @@ class _PlayerScreenState extends State<AstrioPlayer> {
                       onSeekTo: (target) =>
                           unawaited(_controller.seek.seekTo(target)),
                       onOpenSpeed: _controller.tracks.openSpeedPicker,
+                      captionsEnabled: _controller.tracks.captionsEnabled,
+                      onToggleCaptions: _controller.tracks.captionsAvailable
+                          ? _controller.tracks.toggleCaptions
+                          : null,
+                    ),
+                  ),
+                if (hasActiveVideo && _seekFeedbackForward != null)
+                  _touchSeekFeedback(_seekFeedbackForward!),
+                if (qualitySwitchBuffering ||
+                    (buffering && (!showHud || _controller.locked)))
+                  IgnorePointer(
+                    child: Center(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: qualitySwitchBuffering
+                              ? const Color(0xdd000000)
+                              : Colors.transparent,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Padding(
+                          padding: EdgeInsets.all(
+                            qualitySwitchBuffering ? 12 : 0,
+                          ),
+                          child: CircularProgressIndicator(
+                            color: qualitySwitchBuffering
+                                ? Colors.white
+                                : playerAccent(context),
+                            semanticsLabel: 'Buffering stream',
+                          ),
+                        ),
+                      ),
                     ),
                   ),
               ],
@@ -305,46 +458,46 @@ class _PlayerScreenState extends State<AstrioPlayer> {
     video.setSubtitleViewPadding(padding, duration: Duration.zero);
   }
 
-  Widget _buildVideoSurface(BuildContext context) {
-    if (!_controller.hasActiveVideo) {
-      final loading = _controller.loading;
-      final error = _controller.error;
-      final canEditUrl = widget.config.showUrlSettings;
-      final canRetry = error != null && _controller.canRetry;
-      return LayoutBuilder(
-        builder: (context, constraints) => Center(
-          child: SingleChildScrollView(
-            child: PlayerStatePanel(
-              compact: constraints.maxHeight < 210,
-              icon: loading
-                  ? null
-                  : error != null
-                  ? Icons.error_outline_rounded
-                  : Icons.link_rounded,
-              title: loading
-                  ? 'Loading stream…'
-                  : error != null
-                  ? 'Playback unavailable'
-                  : 'No stream loaded',
-              message:
-                  error ??
-                  (loading ? null : 'Open an HLS stream to start watching.'),
-              action: loading
-                  ? null
-                  : canRetry
-                  ? 'Retry'
-                  : canEditUrl
-                  ? (error == null ? 'Enter stream URL' : 'Change URL')
-                  : null,
-              onAction: canRetry
-                  ? _controller.retry
-                  : _controller.openUrlSettings,
-            ),
+  Widget _buildInactivePanel(BuildContext context) {
+    final loading = _controller.loading;
+    final error = _controller.error;
+    final canEditUrl = widget.config.showUrlSettings;
+    final canRetry = error != null && _controller.canRetry;
+    return LayoutBuilder(
+      builder: (context, constraints) => Center(
+        child: SingleChildScrollView(
+          child: PlayerStatePanel(
+            compact: constraints.maxHeight < 210,
+            icon: loading
+                ? null
+                : error != null
+                ? Icons.error_outline_rounded
+                : Icons.link_rounded,
+            title: loading
+                ? 'Loading stream…'
+                : error != null
+                ? 'Playback unavailable'
+                : 'No stream loaded',
+            message:
+                error ??
+                (loading ? null : 'Open an HLS stream to start watching.'),
+            action: loading
+                ? null
+                : canRetry
+                ? 'Retry'
+                : canEditUrl
+                ? (error == null ? 'Enter stream URL' : 'Change URL')
+                : null,
+            onAction: canRetry
+                ? _controller.retry
+                : _controller.openUrlSettings,
           ),
         ),
-      );
-    }
+      ),
+    );
+  }
 
+  Widget _buildVideoSurface() {
     final controller = _controller.videoController!;
     return widget.videoViewBuilder?.call(controller, _controller.videoFit) ??
         Video(

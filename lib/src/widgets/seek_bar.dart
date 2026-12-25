@@ -9,6 +9,7 @@ class SeekBar extends StatelessWidget {
     super.key,
     required this.position,
     required this.duration,
+    this.bufferedPosition = Duration.zero,
     required this.previewPosition,
     required this.seekPreviewCue,
     required this.thumbnailError,
@@ -23,6 +24,7 @@ class SeekBar extends StatelessWidget {
     required this.onSeekTo,
   });
   final Duration position, duration;
+  final Duration bufferedPosition;
   final Duration? previewPosition;
   final VttThumbnailCue? seekPreviewCue;
   final String? thumbnailError;
@@ -39,6 +41,10 @@ class SeekBar extends StatelessWidget {
     final durationMs = duration.inMilliseconds;
     if (durationMs <= 0) return const SizedBox.shrink();
     final positionMs = position.inMilliseconds.clamp(0, durationMs);
+    final bufferedMs = bufferedPosition.inMilliseconds.clamp(
+      positionMs,
+      durationMs,
+    );
     final previewMs = (previewPosition ?? position).inMilliseconds.clamp(
       0,
       durationMs,
@@ -50,9 +56,14 @@ class SeekBar extends StatelessWidget {
         builder: (context, constraints) {
           final width = constraints.maxWidth;
           if (width <= 0) return const SizedBox.shrink();
-          final inset = width >= 48 ? 16.0 : 0.0;
+          final inset = width >= 48 ? 12.0 : 0.0;
           final trackWidth = width - 2 * inset;
-          final previewWidth = width.clamp(0.0, 144.0).toDouble();
+          final previewWidth = width
+              .clamp(
+                0.0,
+                seekPreviewCue == null && thumbnailError == null ? 76.0 : 144.0,
+              )
+              .toDouble();
           final progress = previewMs / durationMs;
           final previewX = inset + (rtl ? 1 - progress : progress) * trackWidth;
           return MouseRegion(
@@ -83,9 +94,7 @@ class SeekBar extends StatelessWidget {
                       .toDouble(),
                   bottom: 44,
                   child: IgnorePointer(
-                    child:
-                        previewPosition != null &&
-                            (seekPreviewCue != null || thumbnailError != null)
+                    child: previewPosition != null
                         ? ThumbnailPreview(
                             cue: seekPreviewCue,
                             error: thumbnailError,
@@ -100,11 +109,12 @@ class SeekBar extends StatelessWidget {
                   child: SliderTheme(
                     data: SliderTheme.of(context).copyWith(
                       activeTrackColor: playerAccent(context),
-                      inactiveTrackColor: Colors.white54,
+                      inactiveTrackColor: const Color(0x55e8f0ff),
+                      secondaryActiveTrackColor: const Color(0xaac4cfdd),
                       thumbColor: playerAccent(context),
                       overlayColor: playerAccent(context)
                           .withValues(alpha: 0.2),
-                      trackHeight: 4,
+                      trackHeight: 3.5,
                       thumbShape: const RoundSliderThumbShape(
                         enabledThumbRadius: 6,
                       ),
@@ -119,6 +129,7 @@ class SeekBar extends StatelessWidget {
                         child: Slider(
                           padding: EdgeInsets.symmetric(horizontal: inset),
                           value: positionMs.toDouble(),
+                          secondaryTrackValue: bufferedMs.toDouble(),
                           max: durationMs.toDouble(),
                           semanticFormatterCallback: (value) =>
                               formatPlaybackTime(

@@ -83,6 +83,10 @@ class SeekController {
         _session._duration <= Duration.zero) {
       return;
     }
+    if (_session._track._qualityResumePosition != null) {
+      _session._update(_session._track._clearQualityTransition);
+    }
+    _session._track._cancelSegmentSwitch?.call();
     final generation = _session._loadGeneration;
     final epoch = _seekEpoch;
     _pendingSeek = Duration(

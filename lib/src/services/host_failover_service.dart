@@ -21,6 +21,7 @@ class HostFailoverService {
   Timer? _stallTimer;
   bool _startupReady = false;
   bool _startupMediaDiscovered = false;
+  bool _errorSinceProgress = false;
   _PlaybackSnapshot? _recovery;
 
   void _startHostTimeout(int generation) {
@@ -65,10 +66,33 @@ class HostFailoverService {
   void _ready(int generation) {
     if (!_session._current(generation)) return;
     if (!_startupReady) {
-      debugPrint('[Player] Startup completed; playback position advanced.');
+      debugPrint('[Player] Startup completed; video is ready.');
     }
     _startupReady = true;
     _hostTimeoutTimer?.cancel();
+  }
+
+  void _progress(int generation) {
+    _ready(generation);
+    _recovery = null;
+    _errorSinceProgress = false;
+    _cancelStall();
+    _watchStall(generation);
+  }
+
+  void _playbackError(int generation) {
+    if (_session._track._switchingQuality) return;
+    _errorSinceProgress = true;
+    _watchStall(generation);
+  }
+
+  void _completed(int generation) {
+    if (_session._track._switchingQuality) return;
+    if (_errorSinceProgress) {
+      _watchStall(generation);
+    } else {
+      _cancelStall();
+    }
   }
 
   void _cancelStall() {
@@ -80,6 +104,7 @@ class HostFailoverService {
     if (!_session._current(generation) ||
         !_startupReady ||
         !_session._wantPlaying ||
+        (_session._player?.state.completed == true && !_errorSinceProgress) ||
         _session._track._switchingQuality) {
       return;
     }
@@ -87,7 +112,7 @@ class HostFailoverService {
       _stallTimer = null;
       if (_session._current(generation) &&
           _session._wantPlaying &&
-          _session._player?.state.completed != true &&
+          (_session._player?.state.completed != true || _errorSinceProgress) &&
           !_session._track._switchingQuality) {
         _handleFailure(
           generation,
@@ -108,7 +133,7 @@ class HostFailoverService {
       '[Player] Source ${_candidateIndex + 1}/${_candidateUris.length}: $reason',
     );
     if (_tryNextHost(generation)) return;
-    final failed = ++_session._loadGeneration;
+    ++_session._loadGeneration;
     _session._invalidateOperations();
     _session._update(() {
       _session._loading = false;
@@ -117,11 +142,6 @@ class HostFailoverService {
       _session._hudVisible = true;
       _session._error = _playbackUnavailableMessage;
     });
-    unawaited(
-      _session._enqueue(() async {
-        if (_session._current(failed)) await _session._disposePlayer();
-      }),
-    );
   }
 
   bool _tryNextHost(int generation) {
@@ -153,27 +173,13 @@ class HostFailoverService {
       final trimmed = raw.trim();
       if (trimmed.isEmpty) continue;
 
-      Uri? candidate;
-      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-        final parsed = Uri.tryParse(trimmed);
-        if (parsed != null && parsed.host.isNotEmpty) {
-          candidate = primary.replace(
-            scheme: parsed.scheme,
-            host: parsed.host,
-            port: parsed.hasPort ? parsed.port : null,
-          );
-        }
-      } else {
-        final parsed = Uri.tryParse('${primary.scheme}://$trimmed');
-        if (parsed != null && parsed.host.isNotEmpty) {
-          candidate = primary.replace(
-            host: parsed.host,
-            port: parsed.hasPort ? parsed.port : null,
-          );
-        }
-      }
+      final origin = parseHlsStreamUri(
+        trimmed.contains('://') ? trimmed : '${primary.scheme}://$trimmed',
+      );
+      if (origin == null) continue;
+      final candidate = replaceUriOrigin(primary, primary, origin);
 
-      if (candidate != null && seen.add(candidate.toString())) {
+      if (seen.add(candidate.toString())) {
         candidates.add(candidate);
       }
     }

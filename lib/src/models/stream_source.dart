@@ -1,8 +1,10 @@
+import '../services/stream_uri_service.dart';
+
 /// Describes an authorized HTTP(S) HLS stream and optional preview images.
 ///
 /// Headers are supplied by the host app. No service-specific headers are
-/// assumed. The same headers are forwarded to manifest/thumbnail requests
-/// and to the native media engine (subject to browser restrictions on web).
+/// assumed. Headers are scoped to the video origin by default. Use
+/// [httpHeadersByOrigin] to supply separate headers to other origins.
 class StreamSource {
   const StreamSource({
     this.title = '',
@@ -12,6 +14,7 @@ class StreamSource {
     this.spriteUri,
     this.alternativeHosts = const [],
     this.httpHeaders = const {},
+    this.httpHeadersByOrigin = const {},
   });
 
   factory StreamSource.fromUrl(
@@ -22,6 +25,7 @@ class StreamSource {
     String? spriteUrl,
     List<String> alternativeHosts = const [],
     Map<String, String> httpHeaders = const {},
+    Map<Uri, Map<String, String>> httpHeadersByOrigin = const {},
   }) => StreamSource(
     title: title,
     subtitle: subtitle,
@@ -30,6 +34,7 @@ class StreamSource {
     spriteUri: spriteUrl == null ? null : Uri.parse(spriteUrl),
     alternativeHosts: alternativeHosts,
     httpHeaders: httpHeaders,
+    httpHeadersByOrigin: httpHeadersByOrigin,
   );
 
   final String title, subtitle;
@@ -37,4 +42,12 @@ class StreamSource {
   final Uri? vttUri, spriteUri;
   final List<String> alternativeHosts;
   final Map<String, String> httpHeaders;
+  final Map<Uri, Map<String, String>> httpHeadersByOrigin;
+
+  Map<String, String> headersFor(Uri uri) {
+    for (final entry in httpHeadersByOrigin.entries) {
+      if (sameUriOrigin(entry.key, uri)) return entry.value;
+    }
+    return sameUriOrigin(videoUri, uri) ? httpHeaders : const {};
+  }
 }

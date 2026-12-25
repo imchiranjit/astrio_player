@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../models/vtt_thumbnail_cue.dart';
+import 'player_theme.dart';
 import 'seek_bar.dart';
 import 'transport_controls.dart';
 
@@ -24,6 +25,10 @@ class PlayerHud extends StatelessWidget {
     required this.enableHoverPreview,
     required this.videoFit,
     required this.position,
+    this.bufferedPosition = Duration.zero,
+    this.isLiveStream = false,
+    this.onToggleCaptions,
+    this.captionsEnabled = false,
     required this.duration,
     required this.previewPosition,
     required this.seekPreviewCue,
@@ -67,7 +72,9 @@ class PlayerHud extends StatelessWidget {
   final bool showBackButton, showUrlSettings;
   final bool enableHoverPreview;
   final BoxFit videoFit;
-  final Duration position;
+  final Duration position, bufferedPosition;
+  final bool isLiveStream, captionsEnabled;
+  final VoidCallback? onToggleCaptions;
   final Duration duration;
   final Duration? previewPosition;
   final VttThumbnailCue? seekPreviewCue;
@@ -100,15 +107,18 @@ class PlayerHud extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SafeArea(
-      minimum: const EdgeInsets.symmetric(horizontal: 8),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final short = constraints.maxHeight < 232;
-          final showSkip = constraints.maxWidth >= (short ? 240 : 184);
-          final isLive = duration <= Duration.zero;
+          final width = constraints.maxWidth;
+          final height = constraints.maxHeight;
+          final short = height < 220;
+          final largeText = MediaQuery.textScalerOf(context).scale(12) > 17;
+          final centeredTransport =
+              width < 600 && height >= (largeText ? 258 : 220);
+          final showSkip = width >= (centeredTransport ? 200 : 520);
           final transport = TransportControls(
-            isLive: isLive || !showSkip,
-            compact: short,
+            isLive: duration <= Duration.zero || !showSkip,
+            centered: centeredTransport,
             playing: playing,
             buffering: buffering,
             onSeekBy: onSeekBy,
@@ -116,14 +126,15 @@ class PlayerHud extends StatelessWidget {
           );
           return Column(
             children: [
-              _header(context, short: short, skipInMenu: !showSkip),
+              if (!hasActiveVideo || locked || height >= 154)
+                _header(context, short: short),
               if (!hasActiveVideo || locked)
                 Expanded(child: inactiveContent ?? const SizedBox.shrink())
               else ...[
                 Expanded(
-                  child: short
-                      ? const SizedBox.shrink()
-                      : Center(child: transport),
+                  child: centeredTransport
+                      ? Center(child: transport)
+                      : const SizedBox.shrink(),
                 ),
                 NotificationListener<SizeChangedLayoutNotification>(
                   onNotification: (_) {
@@ -133,8 +144,10 @@ class PlayerHud extends StatelessWidget {
                   child: SizeChangedLayoutNotifier(
                     child: _footer(
                       context,
-                      isLive: isLive,
-                      inlineTransport: short ? transport : null,
+                      width: width,
+                      height: height,
+                      transport: centeredTransport ? null : transport,
+                      skipInMenu: !showSkip && duration > Duration.zero,
                     ),
                   ),
                 ),
@@ -146,191 +159,293 @@ class PlayerHud extends StatelessWidget {
     );
   }
 
-  Widget _header(
-    BuildContext context, {
-    required bool short,
-    required bool skipInMenu,
-  }) {
-    final theme = Theme.of(context);
+  Widget _header(BuildContext context, {required bool short}) {
+    if (title.isEmpty &&
+        subtitle.isEmpty &&
+        !showBackButton &&
+        !locked &&
+        (hasActiveVideo || !showUrlSettings)) {
+      return const SizedBox.shrink();
+    }
+    final text = Theme.of(context).textTheme;
     return DecoratedBox(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xef000000), Color(0xbe000000)],
+          colors: [Color(0xf0091019), Color(0xd8091019), Color(0x00091019)],
+          stops: [0, 0.66, 1],
         ),
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(16)),
       ),
-      child: Row(
-        children: [
-          if (!locked && showBackButton)
-            IconButton(
-              tooltip: 'Back',
-              onPressed: onBack,
-              icon: const Icon(Icons.arrow_back_rounded),
-            )
-          else
-            const SizedBox(width: 12),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    semanticsLabel: short && subtitle.isNotEmpty
-                        ? '$title, $subtitle'
-                        : null,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  if (!short && subtitle.isNotEmpty)
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: Colors.white70,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(8, short ? 0 : 8, 8, short ? 0 : 20),
+        child: Row(
+          children: [
+            if (!locked && showBackButton)
+              IconButton(
+                tooltip: 'Back',
+                onPressed: onBack,
+                icon: const Icon(Icons.arrow_back_rounded),
+              )
+            else
+              const SizedBox(width: 8),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (title.isNotEmpty)
+                      Text(
+                        title,
+                        semanticsLabel: short && subtitle.isNotEmpty
+                            ? '$title, $subtitle'
+                            : null,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.titleMedium?.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          shadows: playerTextShadows,
+                        ),
                       ),
+                    if (subtitle.isNotEmpty && (!short || title.isEmpty))
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodySmall?.copyWith(
+                          color: playerSecondaryText,
+                          shadows: playerTextShadows,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            if (locked)
+              IconButton(
+                tooltip: 'Unlock controls',
+                onPressed: onToggleLock,
+                icon: const Icon(Icons.lock_rounded),
+              )
+            else if (!hasActiveVideo && showUrlSettings)
+              IconButton(
+                tooltip: 'Stream URL settings',
+                onPressed: onOpenSettings,
+                icon: const Icon(Icons.link_rounded),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _time(BuildContext context, {bool elapsedOnly = false}) {
+    final time = formatPlaybackTime(position);
+    final total = formatPlaybackTime(duration);
+    final style = Theme.of(context).textTheme.labelMedium?.copyWith(
+      color: Colors.white,
+      fontFeatures: const [FontFeature.tabularFigures()],
+      fontWeight: FontWeight.w600,
+    );
+    return Semantics(
+      label: isLiveStream || duration <= Duration.zero
+          ? 'Live stream'
+          : '$time elapsed of $total',
+      excludeSemantics: true,
+      child: Text.rich(
+        isLiveStream || duration <= Duration.zero
+            ? TextSpan(
+                children: [
+                  TextSpan(
+                    text: '●  ',
+                    style: TextStyle(color: playerAccent(context)),
+                  ),
+                  const TextSpan(text: 'Live'),
+                ],
+              )
+            : TextSpan(
+                children: [
+                  TextSpan(text: time),
+                  if (!elapsedOnly)
+                    TextSpan(
+                      text: '  /  $total',
+                      style: const TextStyle(color: playerSecondaryText),
                     ),
                 ],
               ),
-            ),
-          ),
-          if (locked)
-            IconButton(
-              tooltip: 'Unlock controls',
-              onPressed: onToggleLock,
-              icon: const Icon(Icons.lock_rounded),
-            )
-          else if (hasActiveVideo)
-            _settingsMenu(
-              context,
-              skipInMenu: skipInMenu && duration > Duration.zero,
-            )
-          else if (showUrlSettings)
-            IconButton(
-              tooltip: 'Stream URL settings',
-              onPressed: onOpenSettings,
-              icon: const Icon(Icons.link_rounded),
-            )
-          else
-            const SizedBox(width: 12, height: 48),
-        ],
+        style: style,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       ),
     );
   }
 
   Widget _footer(
     BuildContext context, {
-    required bool isLive,
-    Widget? inlineTransport,
+    required double width,
+    required double height,
+    required Widget? transport,
+    required bool skipInMenu,
   }) {
-    final short = inlineTransport != null;
-    final time = Semantics(
-      label: isLive
-          ? 'Live stream'
-          : '${formatPlaybackTime(position)} elapsed of ${formatPlaybackTime(duration)}',
-      excludeSemantics: true,
-      child: Text(
-        isLive
-            ? '●  LIVE'
-            : short
-            ? '${formatPlaybackTime(position)}\n${formatPlaybackTime(duration)}'
-            : '${formatPlaybackTime(position)} / ${formatPlaybackTime(duration)}',
-        textAlign: short ? TextAlign.end : TextAlign.start,
-        maxLines: short ? 2 : 1,
-        overflow: TextOverflow.ellipsis,
-        style: Theme.of(context).textTheme.labelMedium
-            ?.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
-      ),
-    );
-    final seekBar = isLive
-        ? null
-        : SeekBar(
-            position: position,
-            duration: duration,
-            previewPosition: previewPosition,
-            seekPreviewCue: seekPreviewCue,
-            thumbnailError: thumbnailError,
-            thumbnailHeaders: thumbnailHeaders,
-            enableHoverPreview: enableHoverPreview,
-            onSeekPointerDown: onSeekPointerDown,
-            onSeekPointerMove: onSeekPointerMove,
-            onSeekPointerEnd: onSeekPointerEnd,
-            onSeekPreview: onSeekPreview,
-            onHoverPreview: onHoverPreview,
-            onHoverExit: onHoverExit,
-            onSeekTo: onSeekTo,
-          );
+    final largeText = MediaQuery.textScalerOf(context).scale(12) > 17;
+    final showCaptions = onToggleCaptions != null && width >= 360;
+    final showQuality = width >= (largeText ? 860 : 720);
+    final showTimeInRow = width >= (largeText ? 396 : 296);
+    final showTimeAbove = !showTimeInRow && height >= (largeText ? 204 : 168);
+    final showMute = width >= 152;
+    final showFullscreen = showFullscreenToggle && width >= 210;
+
     return DecoratedBox(
       key: footerKey,
       decoration: const BoxDecoration(
-        color: Color(0xe6000000),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x00091019), Color(0xe8091019), Color(0xff090d14)],
+          stops: [0, 0.46, 1],
+        ),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (seekBar != null)
-            if (short)
-              Row(
-                children: [
-                  Expanded(flex: 3, child: seekBar),
-                  Expanded(
-                    flex: 2,
-                    child: Padding(
-                      padding: const EdgeInsetsDirectional.only(end: 12),
-                      child: time,
-                    ),
-                  ),
-                ],
-              )
-            else
-              seekBar,
-          Row(
-            children: [
-              ?inlineTransport,
-              IconButton(
-                tooltip: muted ? 'Unmute' : 'Mute',
-                onPressed: onToggleMute,
-                icon: Icon(
-                  muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          width < 280 ? 0 : 8,
+          0,
+          width < 280 ? 0 : 8,
+          2,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (showTimeAbove)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.only(start: 16, end: 12),
+                  child: _time(context),
                 ),
               ),
-              Expanded(
-                child: short && !isLive ? const SizedBox.shrink() : time,
+            if (duration > Duration.zero && height >= 112)
+              SeekBar(
+                position: position,
+                duration: duration,
+                bufferedPosition: bufferedPosition,
+                previewPosition: previewPosition,
+                seekPreviewCue: seekPreviewCue,
+                thumbnailError: thumbnailError,
+                thumbnailHeaders: thumbnailHeaders,
+                enableHoverPreview: enableHoverPreview,
+                onSeekPointerDown: onSeekPointerDown,
+                onSeekPointerMove: onSeekPointerMove,
+                onSeekPointerEnd: onSeekPointerEnd,
+                onSeekPreview: onSeekPreview,
+                onHoverPreview: onHoverPreview,
+                onHoverExit: onHoverExit,
+                onSeekTo: onSeekTo,
               ),
-              if (showFullscreenToggle)
-                IconButton(
-                  tooltip: isFullscreen ? 'Exit full screen' : 'Full screen',
-                  onPressed: onToggleFullscreen,
-                  icon: Icon(
-                    isFullscreen
-                        ? Icons.fullscreen_exit_rounded
-                        : Icons.fullscreen_rounded,
+            Row(
+              children: [
+                ?transport,
+                if (showMute)
+                  IconButton(
+                    tooltip: muted ? 'Unmute' : 'Mute',
+                    onPressed: onToggleMute,
+                    icon: Icon(
+                      muted
+                          ? Icons.volume_off_rounded
+                          : Icons.volume_up_rounded,
+                    ),
                   ),
-                )
-              else
-                const SizedBox(width: 12),
-            ],
-          ),
-        ],
+                Expanded(
+                  child: showTimeInRow
+                      ? Padding(
+                          padding: const EdgeInsetsDirectional.only(start: 6),
+                          child: _time(
+                            context,
+                            elapsedOnly: largeText && width < 470,
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                if (showQuality)
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 4),
+                    child: Tooltip(
+                      message: 'Video quality',
+                      child: TextButton(
+                        onPressed: onOpenQuality,
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          backgroundColor: const Color(0xff203247),
+                          minimumSize: const Size(80, 36),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                            side: const BorderSide(color: Color(0x558a9ab2)),
+                          ),
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 144),
+                          child: Text(
+                            selectedQuality,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (showCaptions)
+                  IconButton(
+                    tooltip: captionsEnabled
+                        ? 'Turn captions off'
+                        : 'Turn captions on',
+                    isSelected: captionsEnabled,
+                    onPressed: onToggleCaptions,
+                    icon: const Icon(Icons.closed_caption_outlined),
+                    selectedIcon: Icon(
+                      Icons.closed_caption_rounded,
+                      color: playerAccent(context),
+                    ),
+                  ),
+                _settingsMenu(
+                  context,
+                  skipInMenu: skipInMenu,
+                  muteInMenu: !showMute,
+                  fullscreenInMenu: showFullscreenToggle && !showFullscreen,
+                  backInMenu: showBackButton && height < 154,
+                ),
+                if (showFullscreen)
+                  IconButton(
+                    tooltip: isFullscreen ? 'Exit full screen' : 'Full screen',
+                    onPressed: onToggleFullscreen,
+                    icon: Icon(
+                      isFullscreen
+                          ? Icons.fullscreen_exit_rounded
+                          : Icons.fullscreen_rounded,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _settingsMenu(BuildContext context, {required bool skipInMenu}) {
+  Widget _settingsMenu(
+    BuildContext context, {
+    required bool skipInMenu,
+    required bool muteInMenu,
+    required bool fullscreenInMenu,
+    required bool backInMenu,
+  }) {
     return PopupMenuButton<_PlaybackSetting>(
       tooltip: 'Playback settings',
       icon: const Icon(Icons.settings_rounded),
-      position: PopupMenuPosition.under,
+      color: playerPanelColor,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      constraints: const BoxConstraints(minWidth: 192, maxWidth: 300),
       onSelected: (setting) async {
         switch (setting) {
           case _PlaybackSetting.quality:
@@ -351,6 +466,12 @@ class PlayerHud extends StatelessWidget {
             onSeekBy(const Duration(seconds: -10));
           case _PlaybackSetting.forward:
             onSeekBy(const Duration(seconds: 10));
+          case _PlaybackSetting.mute:
+            onToggleMute();
+          case _PlaybackSetting.fullscreen:
+            onToggleFullscreen();
+          case _PlaybackSetting.back:
+            onBack();
         }
       },
       itemBuilder: (context) => [
@@ -395,6 +516,22 @@ class PlayerHud extends StatelessWidget {
             'Forward 10 seconds',
           ),
         ],
+        if (muteInMenu)
+          _menuItem(
+            _PlaybackSetting.mute,
+            muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+            muted ? 'Unmute' : 'Mute',
+          ),
+        if (fullscreenInMenu)
+          _menuItem(
+            _PlaybackSetting.fullscreen,
+            isFullscreen
+                ? Icons.fullscreen_exit_rounded
+                : Icons.fullscreen_rounded,
+            isFullscreen ? 'Exit full screen' : 'Full screen',
+          ),
+        if (backInMenu)
+          _menuItem(_PlaybackSetting.back, Icons.arrow_back_rounded, 'Back'),
         _menuItem(
           _PlaybackSetting.lock,
           Icons.lock_outline_rounded,
@@ -432,7 +569,10 @@ class PlayerHud extends StatelessWidget {
                 if (value != null)
                   Text(
                     value,
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                    style: const TextStyle(
+                      color: playerSecondaryText,
+                      fontSize: 12,
+                    ),
                   ),
               ],
             ),
@@ -453,4 +593,7 @@ enum _PlaybackSetting {
   url,
   rewind,
   forward,
+  mute,
+  fullscreen,
+  back,
 }

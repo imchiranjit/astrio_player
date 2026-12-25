@@ -1,6 +1,5 @@
-import 'package:dio/dio.dart';
-
 import '../models/vtt_thumbnail_cue.dart';
+import 'scoped_http.dart';
 import 'stream_uri_service.dart';
 
 Duration? _parseVttTimestamp(String timestamp) {
@@ -133,44 +132,26 @@ class ThumbnailService {
     required Uri primaryUri,
     required List<Uri> candidates,
     required Uri? primarySpriteUri,
-    required Map<String, String> headers,
+    required Map<String, String> Function(Uri) headersFor,
   }) async {
-    final dio = Dio(
-      BaseOptions(
-        connectTimeout: const Duration(seconds: 6),
-        receiveTimeout: const Duration(seconds: 10),
-        responseType: ResponseType.plain,
-        headers: headers,
-      ),
-    );
-    try {
-      List<VttThumbnailCue>? cues;
-      for (final candidate in candidates) {
-        try {
-          final response = await dio.getUri<String>(candidate);
-          final body = response.data;
-          if (body == null) continue;
-          final candidateSpriteUri = primarySpriteUri == null
-              ? null
-              : replaceUriOrigin(primarySpriteUri, primaryUri, candidate);
-          final parsed = parseVttThumbnailCues(
-            body,
-            candidate,
-            spriteUri: candidateSpriteUri,
-            originalVttUri: primaryUri,
-          );
-          if (parsed.isNotEmpty) {
-            cues = parsed;
-            break;
-          }
-        } on Object {
-          continue;
-        }
+    for (final candidate in candidates) {
+      try {
+        final response = await ScopedHttp(headersFor).text(candidate);
+        final candidateSpriteUri = primarySpriteUri == null
+            ? null
+            : replaceUriOrigin(primarySpriteUri, primaryUri, response.uri);
+        final parsed = parseVttThumbnailCues(
+          response.body,
+          response.uri,
+          spriteUri: candidateSpriteUri,
+          originalVttUri: primaryUri,
+        );
+        if (parsed.isNotEmpty) return parsed;
+      } on Object {
+        continue;
       }
-      return cues;
-    } finally {
-      dio.close(force: true);
     }
+    return null;
   }
 
   VttThumbnailCue? cueAt(List<VttThumbnailCue> cues, Duration position) {

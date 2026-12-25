@@ -25,13 +25,14 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   SeekController get seek => _seek;
   TrackController get tracks => _track;
   VideoController? get videoController => _videoController;
-  bool get hasActiveVideo =>
-      _videoController != null &&
-      _activeUri != null &&
-      !_loading &&
-      _error == null;
+  bool get hasVideoSurface =>
+      _videoController != null && _activeUri != null && _error == null;
+  bool get hasActiveVideo => hasVideoSurface && !_loading;
   bool get loading => _loading;
   bool get buffering => _buffering;
+  bool get qualitySwitchBuffering =>
+      (_wantPlaying || _track._switchingQuality) &&
+      _track._qualitySwitchBuffering;
   bool get playing => _playing;
   bool get muted => _muted;
   bool get locked => _locked;
@@ -43,6 +44,8 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   bool get isMobileTarget => _isMobileTarget;
   BoxFit get videoFit => _videoFit;
   Duration get duration => _duration;
+  Duration get bufferedPosition => _player?.state.buffer ?? Duration.zero;
+  bool get isLiveStream => _timeline == HlsTimeline.live;
   double get rate => _rate;
   String? get error => _error;
   String? get thumbnailError => _thumbnailError;
@@ -113,6 +116,8 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   bool _wantPlaying = true;
   Uri? _activeUri;
   bool _loading = false;
+  bool _openComplete = false;
+  bool _firstFrameReady = false;
   bool _playing = false;
   bool _buffering = false;
   bool _muted = false;
@@ -127,6 +132,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   BoxFit _videoFit = BoxFit.contain;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
+  HlsTimeline _timeline = HlsTimeline.unknown;
   double _rate = 1.0;
   List<VttThumbnailCue> _thumbnailCues = const [];
   String? _thumbnailError;
@@ -171,6 +177,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     _wantPlaying,
     _rate,
     _track._selectedTrack,
+    _timeline,
   );
 
   void _invalidateOperations() {
@@ -183,6 +190,11 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     _seek._seekQueued = false;
     _seek._pendingSeek = null;
     _seek._inFlightSeek = null;
+    // The old engine can still be waiting inside open() or dispose().
+    // Retire its queue with it so a replacement can start independently.
+    final retiredOperations = _operations;
+    _operations = Future<void>.value();
+    unawaited(_disposePlayer(retiredOperations));
   }
 
   void initialize() {
@@ -202,13 +214,14 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   void replaceSource() {
     if (_closing || !mounted) return;
     _thumbnailRequestGeneration++;
+    _track._preferredCaption = null;
     _update(() {
       _thumbnailCues = const [];
       _thumbnailError = null;
     });
     final uri = parseHlsStreamUri(widget.streamSource.videoUri.toString());
     if (uri == null) {
-      final generation = ++_loadGeneration;
+      ++_loadGeneration;
       _invalidateOperations();
       _host._candidateUris = const [];
       _host._candidateIndex = 0;
@@ -220,11 +233,6 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         _hudVisible = true;
         _error = 'Enter a valid HTTP(S) HLS stream URL.';
       });
-      unawaited(
-        _enqueue(() async {
-          if (_current(generation)) await _disposePlayer();
-        }),
-      );
       return;
     }
     unawaited(_fetchVttThumbnails());
@@ -249,11 +257,10 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         _mobileFullscreenRequested) {
       unawaited(_restoreSystemUi());
     }
-    unawaited(_enqueue(_disposePlayer));
     super.dispose();
   }
 
-  Future<void> _disposePlayer() async {
+  Future<void> _disposePlayer(Future<void> retiredOperations) async {
     final subs = List<StreamSubscription<dynamic>>.of(_subscriptions);
     _subscriptions.clear();
     final player = _player;
@@ -269,7 +276,8 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     }
     if (player != null) {
       try {
-        await player.dispose();
+        await retiredOperations;
+        await disposePlayer(player);
       } on Object catch (e) {
         debugPrint('[Player] Dispose failed: ${e.runtimeType}');
       }
@@ -377,18 +385,41 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     _update(() => _isFullscreen = enabled);
   }
 
+  Future<void> _observeFirstFrame(
+    Player player,
+    VideoController controller,
+    int generation,
+  ) async {
+    try {
+      await controller.waitUntilFirstFrameRendered;
+      if (!_current(generation, player)) return;
+      _firstFrameReady = true;
+      _showFirstFrame(generation);
+    } on Object {
+      // A custom video view can report playback progress without a texture.
+    }
+  }
+
+  void _showFirstFrame(int generation) {
+    if (!_current(generation) ||
+        !_loading ||
+        !_openComplete ||
+        !_firstFrameReady) {
+      return;
+    }
+    _host._progress(generation);
+    _update(() => _loading = false);
+  }
+
   void _attachStreams(Player player, int generation) {
     _subscriptions.addAll([
       player.stream.playing.listen((playing) {
         if (!_current(generation, player)) return;
-        if (!playing && (!_wantPlaying || player.state.completed)) {
-          _host._cancelStall();
-        }
         _update(() {
           _playing = playing;
         });
         if (playing) {
-          if (_buffering) _host._watchStall(generation);
+          _host._watchStall(generation);
           _scheduleAutoHide();
         } else {
           _hideTimer?.cancel();
@@ -397,26 +428,34 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
       player.stream.buffering.listen((buffering) {
         if (!_current(generation, player)) return;
         _update(() => _buffering = buffering);
-        if (buffering) {
-          _host._watchStall(generation);
-        } else {
-          _host._cancelStall();
-        }
+      }),
+      player.stream.buffer.listen((_) {
+        if (_current(generation, player)) notifyListeners();
       }),
       player.stream.position.listen((position) {
         if (!_current(generation, player)) return;
-        if (position > Duration.zero && !_track._switchingQuality) {
-          _host._ready(generation);
-          if (position != _position) {
-            _host._cancelStall();
-            if (_buffering) _host._watchStall(generation);
-          }
-          _host._recovery = null;
+        final advanced = position > Duration.zero && position != _position;
+        if (advanced &&
+            _loading &&
+            widget.videoViewBuilder != null &&
+            _wantPlaying &&
+            _openComplete) {
+          _firstFrameReady = true;
+          _showFirstFrame(generation);
+        } else if (advanced &&
+            !_loading &&
+            !_track._switchingQuality &&
+            _wantPlaying) {
+          _host._progress(generation);
         }
         _update(() {
           _position = position;
-          if (position > Duration.zero && !_track._switchingQuality) {
-            _loading = false;
+          final switchPosition = _track._qualityResumePosition;
+          if (!_track._switchingQuality &&
+              switchPosition != null &&
+              position > switchPosition &&
+              !player.state.buffering) {
+            _track._clearQualityTransition();
           }
         });
       }),
@@ -424,12 +463,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         if (!_current(generation, player)) return;
         if (duration > Duration.zero) _host._mediaDiscovered(generation);
 
-        _update(() {
-          _duration = duration;
-          if (duration > Duration.zero && !_track._switchingQuality) {
-            _loading = false;
-          }
-        });
+        _update(() => _duration = duration);
       }),
       player.stream.rate.listen((rate) {
         if (!_current(generation, player)) return;
@@ -444,9 +478,6 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         _update(() {
           _track._hasTracksEvent = true;
           _track._tracks = tracks;
-          if (!_track._switchingQuality && hasVideo) {
-            _loading = false;
-          }
         });
         unawaited(_track._refreshAutoTrackIds(generation));
       }),
@@ -457,9 +488,15 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
       }),
       player.stream.error.listen((message) {
         if (!_current(generation, player) || message.isEmpty) return;
-        // Native errors may be recoverable probe/decoder/network diagnostics.
-        // Give startup or playback a chance to recover before failing over.
-        if (!_track._switchingQuality) _host._watchStall(generation);
+        _host._playbackError(generation);
+      }),
+      player.stream.completed.listen((completed) {
+        if (!_current(generation, player) || !completed) return;
+        if (!_track._switchingQuality &&
+            _track._qualityResumePosition != null) {
+          _update(_track._clearQualityTransition);
+        }
+        _host._completed(generation);
       }),
     ]);
   }
@@ -483,10 +520,13 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     _wantPlaying = resume?.playing ?? true;
     _host._startupReady = false;
     _host._startupMediaDiscovered = false;
+    _host._errorSinceProgress = false;
     _track._switchingQuality = false;
     _update(() {
       _activeUri = uri;
       _loading = true;
+      _openComplete = false;
+      _firstFrameReady = false;
       _playing = false;
       _buffering = false;
       _position = Duration.zero;
@@ -495,6 +535,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
       _seek._isSeekDragging = false;
       _seek._seekPointer = null;
       _duration = Duration.zero;
+      _timeline = HlsTimeline.unknown;
       _track._tracks = const Tracks();
       _track._hasTracksEvent = false;
       _track._selectedTrack = const Track();
@@ -514,11 +555,10 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     });
     await _enqueue(() async {
       if (!_current(generation)) return;
-      await _disposePlayer();
-      if (!_current(generation)) return;
-      if (resetVariants) {
-        unawaited(_fetchHlsVariants(uri, generation));
-      }
+      _host._startHostTimeout(generation);
+      final manifest = resetVariants
+          ? _fetchHlsVariants(uri, generation)
+          : null;
 
       try {
         final created =
@@ -553,9 +593,14 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
               );
               return (player: player, controller: controller);
             }();
-        _player = created.player;
-        _videoController = created.controller;
+        _update(() {
+          _player = created.player;
+          _videoController = created.controller;
+        });
         _attachStreams(created.player, generation);
+        unawaited(
+          _observeFirstFrame(created.player, created.controller, generation),
+        );
         if (widget.config.debugLogging && widget.playerFactory == null) {
           _subscriptions.add(
             created.player.stream.log.listen((log) {
@@ -565,15 +610,50 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         }
         await configureNativePlayer(
           created.player,
-          diskCache: widget.config.diskCache,
-          isCurrent: () => _current(generation, created.player),
+          cacheSizeBytes: widget.config.cacheSizeBytes,
         );
         if (!_current(generation, created.player)) return;
-        await created.player.setVolume(_muted ? 0 : 100);
+        if (created.player.platform is NativePlayer) {
+          await setNativePlayerProperty(
+            created.player,
+            'volume',
+            _muted ? '0' : '100',
+          );
+        } else {
+          await created.player.setVolume(_muted ? 0 : 100);
+        }
         if (!_current(generation, created.player)) return;
-        if (!kIsWeb && bitratePreference != null) {
+        HlsVariant? initialVariant = bitratePreference;
+        final chooseStartupBitrate =
+            !kIsWeb &&
+            initialVariant == null &&
+            widget.config.enableAdaptiveBitrate &&
+            created.player.platform is NativePlayer;
+        if (chooseStartupBitrate && resume == null && manifest != null) {
+          final preference = manifest.then((_) async {
+            if (!_current(generation, created.player) ||
+                _timeline != HlsTimeline.vod) {
+              return null;
+            }
+            return _track._startupRendition();
+          });
+          initialVariant = await preference.timeout(
+            const Duration(seconds: 2),
+            onTimeout: () =>
+                !_current(generation, created.player) ||
+                    _timeline != HlsTimeline.vod
+                ? null
+                : _track._fallbackStartupRendition,
+          );
+          if (!_current(generation, created.player)) return;
+        }
+        if (!kIsWeb && initialVariant != null) {
           try {
-            await _track._setBitrate(created.player, bitratePreference);
+            await _track._setBitrate(created.player, initialVariant);
+            if (_current(generation, created.player) &&
+                bitratePreference == null) {
+              _track._adaptiveVariant = initialVariant;
+            }
           } on Object {
             if (_current(generation, created.player)) {
               _update(() => _track._selectedVariant = null);
@@ -581,19 +661,32 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
           }
         }
         if (!_current(generation, created.player)) return;
-        _host._startHostTimeout(generation);
         if (resume == null) {
-          await created.player.open(
-            Media(uri.toString(), httpHeaders: _headers),
+          await openPlayer(
+            created.player,
+            Media(
+              uri.toString(),
+              httpHeaders: widget.streamSource.headersFor(uri),
+            ),
           );
         } else {
-          await _track._openAtSnapshot(created.player, uri, resume, generation);
+          await _track._openAtSnapshot(
+            created.player,
+            uri,
+            resume,
+            generation,
+            timelineReady: resume.timeline == HlsTimeline.vod ? manifest : null,
+          );
           if (!_current(generation, created.player)) return;
-          _host._ready(generation);
-          _host._recovery = null;
         }
         if (!_current(generation, created.player)) return;
-        _update(() => _loading = false);
+        _openComplete = true;
+        if (widget.videoViewBuilder != null &&
+            _wantPlaying &&
+            _position > Duration.zero) {
+          _firstFrameReady = true;
+        }
+        _showFirstFrame(generation);
         _track._startAdaptation(generation);
         unawaited(_track._refreshAutoTrackIds(generation));
         _scheduleAutoHide();
@@ -608,19 +701,11 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     });
   }
 
-  Map<String, String>? get _headers => widget.streamSource.httpHeaders.isEmpty
-      ? null
-      : widget.streamSource.httpHeaders;
-
   Future<void> _clearStream() async {
     _hideTimer?.cancel();
-    final generation = ++_loadGeneration;
+    ++_loadGeneration;
     _invalidateOperations();
     _thumbnailRequestGeneration++;
-    await _enqueue(() async {
-      if (_current(generation)) await _disposePlayer();
-    });
-    if (!_current(generation)) return;
     _update(() {
       _host._candidateUris = const [];
       _host._candidateIndex = 0;
@@ -676,7 +761,9 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
       case UrlDialogLoad(:final uri):
         // Do not send existing credentials/headers to an unrelated host
         // merely because someone typed a new URL in the optional editor.
-        if (widget.streamSource.httpHeaders.isNotEmpty &&
+        if (widget.streamSource
+                .headersFor(widget.streamSource.videoUri)
+                .isNotEmpty &&
             !sameUriOrigin(uri, widget.streamSource.videoUri)) {
           _notice(
             'For a different origin, supply a new StreamSource with the correct headers.',
@@ -725,15 +812,21 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
 
   Future<void> _togglePlayPause() => _command((player) async {
     final generation = _loadGeneration;
-    final wasPlaying = _playing;
-    await player.playOrPause();
+    final pause = _wantPlaying && !player.state.completed;
+    if (pause) {
+      await player.pause();
+    } else {
+      await player.play();
+    }
     if (!_current(generation, player)) return;
-    _wantPlaying = !wasPlaying;
-    if (wasPlaying) {
+    _update(() => _wantPlaying = !pause);
+    if (pause) {
       _host._hostTimeoutTimer?.cancel();
       _host._cancelStall();
     } else if (!_host._startupReady) {
       _host._startHostTimeout(generation);
+    } else {
+      _host._watchStall(generation);
     }
   }, 'Could not change playback state.');
 
@@ -781,7 +874,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
       primaryUri: primaryUri,
       candidates: candidates,
       primarySpriteUri: primarySpriteUri,
-      headers: widget.streamSource.httpHeaders,
+      headersFor: widget.streamSource.headersFor,
     );
     if (!mounted || generation != _thumbnailRequestGeneration) return;
     _update(() {
@@ -797,15 +890,19 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
 
   Future<void> _fetchHlsVariants(Uri uri, int generation) async {
     try {
-      final body = await const HlsManifestService().fetch(
+      final manifest = await const HlsManifestService().fetchResolved(
         uri,
-        widget.streamSource.httpHeaders,
+        widget.streamSource.headersFor,
         fetcher: widget.manifestFetcher,
       );
-      if (!mounted || generation != _loadGeneration || body == null) return;
-      final parsed = parseHlsMasterPlaylist(body, uri);
+      if (!_current(generation) || manifest == null) return;
+      final body = manifest.body;
+      final parsed = parseHlsMasterPlaylist(body, manifest.uri);
       final audioRenditions = parseHlsAudioRenditions(body);
-      final subtitleRenditions = parseHlsSubtitleRenditions(body, baseUri: uri);
+      final subtitleRenditions = parseHlsSubtitleRenditions(
+        body,
+        baseUri: manifest.uri,
+      );
       _update(() {
         _track._hlsVariants = parsed;
         _track._separateRenditions =
@@ -814,16 +911,58 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         _track._hlsSubtitleRenditions = subtitleRenditions;
       });
       _track._startAdaptation(generation);
+      final timeline = classifyHlsTimeline(body);
+      if (timeline != HlsTimeline.unknown) {
+        _setTimeline(generation, timeline);
+      } else if (parsed.isNotEmpty) {
+        final media = parsed.reversed.firstWhere(
+          (variant) => (variant.height ?? 0) > 0,
+          orElse: () => parsed.last,
+        );
+        await _fetchTimeline(media.uri, generation);
+      }
     } on Object {
       // If manifest prefetch fails, fall back to media_kit's detected tracks.
+    }
+  }
+
+  Future<void> _fetchTimeline(Uri uri, int generation) async {
+    try {
+      final manifest = await const HlsManifestService().fetchResolved(
+        uri,
+        widget.streamSource.headersFor,
+        fetcher: widget.manifestFetcher,
+      );
+      if (_current(generation) && manifest != null) {
+        _track._segmentTimelines.putIfAbsent(
+          uri,
+          () => Future.value(parseHlsSegmentTimeline(manifest.body)),
+        );
+        _setTimeline(generation, classifyHlsTimeline(manifest.body));
+      }
+    } on Object {
+      // The player can still play when the timeline cannot be classified.
+    }
+  }
+
+  void _setTimeline(int generation, HlsTimeline timeline) {
+    if (_current(generation) && timeline != HlsTimeline.unknown) {
+      _update(() => _timeline = timeline);
     }
   }
 }
 
 class _PlaybackSnapshot {
-  const _PlaybackSnapshot(this.position, this.playing, this.rate, this.track);
+  const _PlaybackSnapshot(
+    this.position,
+    this.playing,
+    this.rate,
+    this.track,
+    this.timeline,
+  );
   final Duration position;
   final bool playing;
   final double rate;
   final Track track;
+  final HlsTimeline timeline;
 }

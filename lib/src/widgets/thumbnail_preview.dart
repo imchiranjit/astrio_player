@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/vtt_thumbnail_cue.dart';
+import '../services/scoped_http.dart';
+import '../services/stream_uri_service.dart';
 import 'player_theme.dart';
 
 class ThumbnailPreview extends StatelessWidget {
@@ -25,7 +27,7 @@ class ThumbnailPreview extends StatelessWidget {
     final cropWidth = cue?.hasCrop == true ? cue!.width! : 16;
     final cropHeight = cue?.hasCrop == true ? cue!.height! : 9;
     return Material(
-      color: const Color(0xff14181d),
+      color: playerPanelColor,
       elevation: 8,
       borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
@@ -34,30 +36,31 @@ class ThumbnailPreview extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            AspectRatio(
-              aspectRatio: cropWidth / cropHeight,
-              child: cue == null
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: Text(
-                          error ?? 'Preview unavailable.',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 11,
+            if (cue != null || error != null)
+              AspectRatio(
+                aspectRatio: cropWidth / cropHeight,
+                child: cue == null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Text(
+                            error ?? 'Preview unavailable.',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11,
+                            ),
                           ),
                         ),
+                      )
+                    : _VttThumbnailImage(
+                        cue: cue!,
+                        headers: headers,
+                        width: width,
                       ),
-                    )
-                  : _VttThumbnailImage(
-                      cue: cue!,
-                      headers: headers,
-                      width: width,
-                    ),
-            ),
+              ),
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
               child: Text(
                 _formatPosition(position),
                 style: const TextStyle(
@@ -101,6 +104,7 @@ class _VttThumbnailImageState extends State<_VttThumbnailImage> {
   ImageStreamListener? _imageStreamListener;
   ImageInfo? _imageInfo;
   bool _failed = false;
+  int _request = 0;
 
   @override
   void didChangeDependencies() {
@@ -118,10 +122,37 @@ class _VttThumbnailImageState extends State<_VttThumbnailImage> {
   }
 
   void _resolveImage() {
-    final stream = NetworkImage(
-      widget.cue.imageUri.toString(),
-      headers: widget.headers,
-    ).resolve(createLocalImageConfiguration(context));
+    final request = ++_request;
+    final uri = widget.cue.imageUri;
+    final headers = widget.headers;
+    if (headers.isEmpty) {
+      _listenToImage(NetworkImage(uri.toString()));
+      return;
+    }
+    _removeImageListener();
+    _failed = false;
+    _loadAuthenticatedImage(uri, headers, request);
+  }
+
+  Future<void> _loadAuthenticatedImage(
+    Uri uri,
+    Map<String, String> headers,
+    int request,
+  ) async {
+    try {
+      final response = await ScopedHttp(
+        (target) => sameUriOrigin(uri, target) ? headers : const {},
+      ).bytes(uri);
+      if (!mounted || request != _request) return;
+      _listenToImage(MemoryImage(response.bytes));
+      if (_imageInfo != null) setState(() {});
+    } on Object {
+      if (mounted && request == _request) setState(() => _failed = true);
+    }
+  }
+
+  void _listenToImage(ImageProvider provider) {
+    final stream = provider.resolve(createLocalImageConfiguration(context));
     if (_imageStream?.key == stream.key) return;
     _removeImageListener();
     _imageStream = stream;

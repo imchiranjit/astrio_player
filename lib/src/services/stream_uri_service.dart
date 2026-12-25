@@ -21,6 +21,6 @@ Uri replaceUriOrigin(Uri uri, Uri source, Uri target) {
   return uri.replace(
     scheme: target.scheme,
     host: target.host,
-    port: target.hasPort ? target.port : null,
+    port: target.port,
   );
 }

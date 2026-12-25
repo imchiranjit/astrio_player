@@ -53,7 +53,18 @@ class PlayerStatePanel extends StatelessWidget {
                   ),
                 )
               else if (!compact)
-                Icon(icon, size: 28, color: theme.colorScheme.onSurfaceVariant),
+                ExcludeSemantics(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: playerPanelColor,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Icon(icon, size: 26, color: playerAccent(context)),
+                    ),
+                  ),
+                ),
               if (icon == null || !compact) const SizedBox(height: 12),
               Semantics(
                 liveRegion: true,
