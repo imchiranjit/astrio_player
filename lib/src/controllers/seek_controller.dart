@@ -77,8 +77,8 @@ class SeekController {
     if (_seekPreviewPosition != null) {
       _session._update(() => _seekPreviewPosition = null);
     }
-    final player = _session._player;
-    if (player == null ||
+    final adapter = _session._adapter;
+    if (adapter == null ||
         _session._track._switchingQuality ||
         _session._duration <= Duration.zero) {
       return;
@@ -99,19 +99,19 @@ class SeekController {
     _seekQueued = true;
     await _session._enqueue(() async {
       try {
-        while (_session._current(generation, player) &&
+        while (_session._current(generation, adapter) &&
             epoch == _seekEpoch &&
             _pendingSeek != null) {
           final destination = _pendingSeek!;
           _pendingSeek = null;
           _inFlightSeek = destination;
           try {
-            await player.seek(destination);
-            if (_session._current(generation, player) && epoch == _seekEpoch) {
+            await adapter.seek(destination);
+            if (_session._current(generation, adapter) && epoch == _seekEpoch) {
               _session._update(() => _session._position = destination);
             }
           } on Object {
-            if (_session._current(generation, player)) {
+            if (_session._current(generation, adapter)) {
               _session._notice('Could not seek to that position.');
             }
           }

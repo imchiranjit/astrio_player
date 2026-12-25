@@ -26,6 +26,7 @@ class TrackController {
   Duration? _qualityResumePosition;
   VoidCallback? _cancelReadyWait;
   final Map<String, String> _externalSubtitleIds = {};
+  final Map<String, String> _externalSubtitleData = {};
   Tracks _tracks = const Tracks();
   Track _selectedTrack = const Track();
   List<HlsVariant> _hlsVariants = const [];
@@ -39,16 +40,59 @@ class TrackController {
   String? _autoSubtitleTrackId;
   SubtitleTrack? _preferredCaption;
 
-  String get selectedQuality => _selectedVariant != null
-      ? (kIsWeb
-            ? _selectedVariant!.label
-            : '${_selectedVariant!.label} (preferred)')
-      : _videoLabel(_selectedTrack.video);
-  String get selectedAudio => _audioLabel(_selectedTrack.audio);
-  String get selectedSubtitle => _subtitleLabel(_selectedTrack.subtitle);
-  bool get captionsAvailable =>
-      _availableSubtitleTracks.isNotEmpty ||
+  bool get _isVideoPlayer =>
+      _session._adapter?.kind == PlaybackBackendKind.videoPlayer;
+
+  bool get _hasMobileStandaloneSubtitles =>
       _hlsSubtitleRenditions.any((rendition) => rendition.uri != null);
+
+  String get selectedQuality {
+    if (_isVideoPlayer) {
+      final video = _selectedTrack.video;
+      if (video.id == 'auto') return 'Auto';
+      final label = _videoTrackName(video);
+      return _session._adapter?.usesBitratePreferenceQuality == true
+          ? '$label (preferred)'
+          : label;
+    }
+    return _selectedVariant != null
+        ? (kIsWeb
+              ? _selectedVariant!.label
+              : '${_selectedVariant!.label} (preferred)')
+        : _videoLabel(_selectedTrack.video);
+  }
+
+  String get selectedAudio {
+    if (_isVideoPlayer) {
+      final adapter = _session._adapter;
+      if (adapter == null ||
+          !adapter.supportsAudioTrackSelection ||
+          _concreteAudioTracks.isEmpty) {
+        return 'Unavailable';
+      }
+      final audio = _selectedTrack.audio;
+      return audio.id == 'auto' || audio.id == 'no'
+          ? 'Auto'
+          : _audioTrackName(audio);
+    }
+    return _audioLabel(_selectedTrack.audio);
+  }
+
+  String get selectedSubtitle {
+    if (_isVideoPlayer) {
+      final subtitle = _selectedTrack.subtitle;
+      if (subtitle.id != 'no' && subtitle.id != 'auto') {
+        return _subtitleTrackName(subtitle);
+      }
+      return _hasMobileStandaloneSubtitles ? 'Off' : 'Unavailable';
+    }
+    return _subtitleLabel(_selectedTrack.subtitle);
+  }
+
+  bool get captionsAvailable => _isVideoPlayer
+      ? _hasMobileStandaloneSubtitles
+      : _availableSubtitleTracks.isNotEmpty ||
+            _hlsSubtitleRenditions.any((rendition) => rendition.uri != null);
   bool get captionsEnabled => !_isSubtitleOptionSelected(SubtitleTrack.no());
   ui.Image? get switchFrame => _switchFrame;
 
@@ -97,27 +141,14 @@ class TrackController {
     _switchFrame = null;
   }
 
-  Future<ui.Image?> _captureSwitchFrame(Player player) async {
-    try {
-      final bytes = await player.screenshot();
-      if (bytes == null || bytes.isEmpty) return null;
-      final codec = await ui.instantiateImageCodec(bytes);
-      try {
-        return (await codec.getNextFrame()).image;
-      } finally {
-        codec.dispose();
-      }
-    } on Object {
-      // Some video outputs cannot capture a frame. Keep the surface attached.
-      return null;
-    }
-  }
+  Future<ui.Image?> _captureSwitchFrame(PlaybackAdapter adapter) =>
+      adapter.captureFrame();
 
-  Future<void> _holdSwitchFrame(Player player, int generation) async {
-    if (_switchFrame != null) return;
-    final frame = await _captureSwitchFrame(player);
+  Future<void> _holdSwitchFrame(PlaybackAdapter adapter, int generation) async {
+    if (_switchFrame != null || !adapter.supportsScreenshot) return;
+    final frame = await _captureSwitchFrame(adapter);
     if (frame == null) return;
-    if (!_session._current(generation, player)) {
+    if (!_session._current(generation, adapter)) {
       frame.dispose();
       return;
     }
@@ -130,7 +161,7 @@ class TrackController {
   }
 
   Timer _startQualityDeadline(
-    Player player,
+    PlaybackAdapter adapter,
     int generation,
     _PlaybackSnapshot Function() snapshot, {
     Duration timeout = _reopenReadyTimeout,
@@ -138,7 +169,7 @@ class TrackController {
     _session._host._hostTimeoutTimer?.cancel();
     _session._host._cancelStall();
     final deadline = Timer(timeout, () {
-      if (!_session._current(generation, player) || !_switchingQuality) return;
+      if (!_session._current(generation, adapter) || !_switchingQuality) return;
       _switchingQuality = false;
       _session._host._startupReady = false;
       _session._host._recovery = snapshot();
@@ -152,17 +183,17 @@ class TrackController {
   }
 
   void _finishQualityTransition(
-    Player player,
+    PlaybackAdapter adapter,
     int generation,
     Duration before, {
     required bool changedVideo,
   }) {
-    if (!_session._current(generation, player)) return;
+    if (!_session._current(generation, adapter)) return;
     _session._update(() {
       _switchingQuality = false;
-      if (changedVideo && _session._wantPlaying && !player.state.completed) {
+      if (changedVideo && _session._wantPlaying && !adapter.completed) {
         // A seek can report its target before a new frame is ready.
-        final position = player.state.position;
+        final position = adapter.position;
         _qualityResumePosition = position > before ? position : before;
       } else {
         _clearQualityTransition();
@@ -175,20 +206,21 @@ class TrackController {
     _session._scheduleAutoHide();
   }
 
-  bool _canAdapt(Player player, int generation) =>
-      _session._current(generation, player) &&
+  bool _canAdapt(PlaybackAdapter adapter, int generation) =>
+      _session._current(generation, adapter) &&
+      adapter.supportsQualityAdaptation &&
       _session._timeline == HlsTimeline.vod &&
       _session._host._startupReady &&
       _session._wantPlaying &&
       !_session._loading &&
-      !player.state.completed &&
+      !adapter.completed &&
       !_session._seek._isSeekDragging &&
       _session._seek._pendingSeek == null &&
       _session._seek._inFlightSeek == null &&
       !_qualityPickerOpen &&
       !_switchingQuality &&
       _selectedVariant == null &&
-      player.state.track.video.id == 'auto';
+      adapter.selectedTrack.video.id == 'auto';
 
   Map<int, HlsVariant> get _adaptiveVariants {
     final variants = <int, HlsVariant>{};
@@ -230,12 +262,13 @@ class TrackController {
   }
 
   void _startAdaptation(int generation) {
-    final player = _session._player;
-    if (kIsWeb ||
-        !_session.widget.config.enableAdaptiveBitrate ||
+    final adapter = _session._adapter;
+    final player = _session._mediaKitPlayer;
+    if (!_session.widget.config.enableAdaptiveBitrate ||
         _adaptationTimer != null ||
+        adapter == null ||
         player == null ||
-        player.platform is! NativePlayer) {
+        !adapter.supportsQualityAdaptation) {
       return;
     }
     final variants = _adaptiveVariants;
@@ -247,7 +280,7 @@ class TrackController {
     Duration? previousPosition;
     _adaptationTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       if (sampling) return;
-      if (!_canAdapt(player, generation)) {
+      if (!_canAdapt(adapter, generation)) {
         adaptation.resetSamples();
         previousPosition = null;
         return;
@@ -259,7 +292,7 @@ class TrackController {
           player,
           'demuxer-cache-state',
         );
-        if (!_canAdapt(player, generation) || active == null) {
+        if (!_canAdapt(adapter, generation) || active == null) {
           adaptation.resetSamples();
           previousPosition = null;
           return;
@@ -290,7 +323,7 @@ class TrackController {
         );
         if (seekable != 'yes' ||
             partial == 'yes' ||
-            !_canAdapt(player, generation)) {
+            !_canAdapt(adapter, generation)) {
           return;
         }
         final from = variants[active]!;
@@ -300,7 +333,13 @@ class TrackController {
         final emergency = next < active && (player.state.buffering || stalled);
         final success = emergency
             ? await _switchHlsVariant(target, adaptiveFrom: from)
-            : await _switchAtNextSegment(player, generation, from, target);
+            : await _switchAtNextSegment(
+                adapter,
+                player,
+                generation,
+                from,
+                target,
+              );
         if (success == null) return;
         adaptation.switched(
           clock.elapsed,
@@ -335,6 +374,7 @@ class TrackController {
   }
 
   Future<bool?> _switchAtNextSegment(
+    PlaybackAdapter adapter,
     Player player,
     int generation,
     HlsVariant from,
@@ -346,7 +386,7 @@ class TrackController {
     ]).timeout(const Duration(seconds: 3), onTimeout: () => [null, null]);
     final current = timelines.first;
     final next = timelines.last;
-    if (current == null || next == null || !_canAdapt(player, generation)) {
+    if (current == null || next == null || !_canAdapt(adapter, generation)) {
       return null;
     }
     final point = nextHlsSwitchPoint(current, next, player.state.position);
@@ -354,7 +394,7 @@ class TrackController {
 
     bool? changed;
     await _session._enqueue(() async {
-      if (!_canAdapt(player, generation) ||
+      if (!_canAdapt(adapter, generation) ||
           player.state.buffering ||
           player.state.position < point.at ||
           player.state.position >= point.end) {
@@ -363,13 +403,14 @@ class TrackController {
       _switchingQuality = true;
       final before = _session._snapshot();
       final deadline = _startQualityDeadline(
-        player,
+        adapter,
         generation,
         () => before,
         timeout: const Duration(seconds: 8),
       );
       try {
         changed = await _selectAdaptiveTracks(
+          adapter,
           player,
           generation,
           from,
@@ -379,14 +420,14 @@ class TrackController {
       } finally {
         deadline.cancel();
         _finishQualityTransition(
-          player,
+          adapter,
           generation,
           before.position,
           changedVideo: changed != null,
         );
       }
     });
-    if (changed == true && _session._current(generation, player)) {
+    if (changed == true && _session._current(generation, adapter)) {
       unawaited(_refreshAutoTrackIds(generation));
     }
     return changed;
@@ -434,6 +475,7 @@ class TrackController {
   }
 
   Future<bool?> _selectAdaptiveTracks(
+    PlaybackAdapter adapter,
     Player player,
     int generation,
     HlsVariant from,
@@ -441,7 +483,7 @@ class TrackController {
     HlsSwitchPoint point,
   ) async {
     final raw = await readNativePlayerProperty(player, 'track-list');
-    if (!_session._current(generation, player) || raw.isEmpty) return null;
+    if (!_session._current(generation, adapter) || raw.isEmpty) return null;
     final tracks = jsonDecode(raw);
     if (tracks is! List) return null;
     final video = tracks.whereType<Map<String, dynamic>>().where(
@@ -479,7 +521,7 @@ class TrackController {
     _beginQualityTransition();
     try {
       await setNativePlayerProperty(player, 'vid', '${newVideo!['id']}');
-      if (!_session._current(generation, player)) return null;
+      if (!_session._current(generation, adapter)) return null;
       if (newAudio != null) {
         await setNativePlayerProperty(player, 'aid', '${newAudio['id']}');
       }
@@ -492,13 +534,13 @@ class TrackController {
                   '${newAudio['id']}')) {
         throw StateError('The engine did not select the adaptive tracks');
       }
-      if (!_session._current(generation, player)) return null;
+      if (!_session._current(generation, adapter)) return null;
       await _setBitratePreference(player, target);
-      if (!_session._current(generation, player)) return null;
+      if (!_session._current(generation, adapter)) return null;
       _adaptiveVariant = target;
       return true;
     } on Object {
-      if (_session._current(generation, player)) {
+      if (_session._current(generation, adapter)) {
         await setNativePlayerProperty(player, 'vid', '${oldVideo!['id']}');
         if (newAudio != null) {
           await setNativePlayerProperty(player, 'aid', '${oldAudio!['id']}');
@@ -516,23 +558,67 @@ class TrackController {
     return int.tryParse(value.trim());
   }
 
-  Future<void> openAudioPicker() => _openTrackPicker<AudioTrack>(
-    title: 'Audio',
-    options: _audioOptions,
-    labelOf: _audioLabel,
-    isSelected: (t) => t.id == _selectedTrack.audio.id,
-    onSelected: _selectAudio,
-  );
-  Future<void> openSubtitlePicker() => _openTrackPicker<SubtitleTrack>(
-    title: 'Subtitles',
-    options: _subtitleOptions,
-    labelOf: _subtitleLabel,
-    isSelected: _isSubtitleOptionSelected,
-    onSelected: _selectSubtitle,
-  );
+  Future<void> openAudioPicker() async {
+    if (_isVideoPlayer) {
+      final adapter = _session._adapter;
+      final generation = _session._loadGeneration;
+      if (adapter == null) return;
+      await adapter.refreshTracks();
+      if (!_session._current(generation, adapter)) return;
+      if (!adapter.supportsAudioTrackSelection ||
+          _concreteAudioTracks.isEmpty) {
+        _session._notice('Audio track selection is unavailable for this stream.');
+        return;
+      }
+      await _openTrackPicker<AudioTrack>(
+        title: 'Audio',
+        options: _concreteAudioTracks,
+        labelOf: _audioTrackName,
+        isSelected: (t) => t.id == _selectedTrack.audio.id,
+        onSelected: _selectAudio,
+      );
+      return;
+    }
+    await _openTrackPicker<AudioTrack>(
+      title: 'Audio',
+      options: _audioOptions,
+      labelOf: _audioLabel,
+      isSelected: (t) => t.id == _selectedTrack.audio.id,
+      onSelected: _selectAudio,
+    );
+  }
+
+  Future<void> openSubtitlePicker() async {
+    if (_isVideoPlayer && !_hasMobileStandaloneSubtitles) {
+      _session._notice(
+        _hlsSubtitleRenditions.isNotEmpty
+            ? 'Embedded HLS subtitle selection is unavailable on mobile playback.'
+            : 'Subtitles are unavailable for this stream on mobile playback.',
+      );
+      return;
+    }
+    await _openTrackPicker<SubtitleTrack>(
+      title: 'Subtitles',
+      options: _isVideoPlayer
+          ? buildSubtitleOptions(
+              detectedTracks: const [],
+              hlsRenditions: _hlsSubtitleRenditions,
+            )
+          : _subtitleOptions,
+      labelOf: _subtitleLabel,
+      isSelected: _isSubtitleOptionSelected,
+      onSelected: _selectSubtitle,
+    );
+  }
 
   Future<void> toggleCaptions() async {
-    final options = _subtitleOptions.where((track) => track.id != 'no');
+    final sourceOptions = _isVideoPlayer
+        ? buildSubtitleOptions(
+            detectedTracks: const [],
+            hlsRenditions: _hlsSubtitleRenditions,
+          )
+        : _subtitleOptions;
+    final options = sourceOptions.where((track) => track.id != 'no');
     if (captionsEnabled) {
       _preferredCaption =
           options.where(_isSubtitleOptionSelected).firstOrNull ??
@@ -558,14 +644,17 @@ class TrackController {
 
   Future<void> _refreshAutoTrackIds(int generation) async {
     final lookupGeneration = ++_autoTrackLookupGeneration;
-    final player = _session._player;
-    if (player == null ||
+    final adapter = _session._adapter;
+    final player = _session._mediaKitPlayer;
+    if (adapter == null ||
+        player == null ||
+        !adapter.isNativeMediaKit ||
         (!_session._host._startupReady &&
             !_session._host._startupMediaDiscovered)) {
       return;
     }
     await _session._enqueue(() async {
-      if (!_session._current(generation, player) ||
+      if (!_session._current(generation, adapter) ||
           lookupGeneration != _autoTrackLookupGeneration) {
         return;
       }
@@ -577,7 +666,7 @@ class TrackController {
         if (!_session.mounted ||
             generation != _session._loadGeneration ||
             lookupGeneration != _autoTrackLookupGeneration ||
-            !identical(player, _session._player)) {
+            !identical(adapter, _session._adapter)) {
           return;
         }
         final audioId = await readNativePlayerProperty(
@@ -587,7 +676,7 @@ class TrackController {
         if (!_session.mounted ||
             generation != _session._loadGeneration ||
             lookupGeneration != _autoTrackLookupGeneration ||
-            !identical(player, _session._player)) {
+            !identical(adapter, _session._adapter)) {
           return;
         }
         final subtitleId = await readNativePlayerProperty(
@@ -597,7 +686,7 @@ class TrackController {
         if (!_session.mounted ||
             generation != _session._loadGeneration ||
             lookupGeneration != _autoTrackLookupGeneration ||
-            !identical(player, _session._player)) {
+            !identical(adapter, _session._adapter)) {
           return;
         }
         final nextVideoId = videoId.trim();
@@ -621,7 +710,7 @@ class TrackController {
   // A newly emitted list is authoritative, even if shorter than its predecessor.
   Tracks get _currentTracks => _hasTracksEvent
       ? _tracks
-      : (_session._player?.state.tracks ?? const Tracks());
+      : (_session._adapter?.tracks ?? const Tracks());
 
   List<VideoTrack> get _videoOptions {
     final concrete = _concreteVideoTracks
@@ -763,13 +852,35 @@ class TrackController {
   }
 
   Future<void> _restoreTracks(
-    Player player,
+    PlaybackAdapter adapter,
     _PlaybackSnapshot snapshot,
     int generation, {
     bool restoreVideo = false,
   }) async {
-    if (kIsWeb || !_session._current(generation, player)) return;
+    if (kIsWeb || !_session._current(generation, adapter)) return;
     final tracks = _currentTracks;
+    final isVideoPlayer = adapter.kind == PlaybackBackendKind.videoPlayer;
+    if (isVideoPlayer) {
+      if (adapter.supportsAudioTrackSelection) {
+        final audio = _matchAudio(snapshot.track.audio, tracks.audio);
+        if (audio != null && audio.id != 'auto' && audio.id != 'no') {
+          await adapter.selectAudioTrack(audio);
+        }
+      }
+      if (!_session._current(generation, adapter)) return;
+      if (snapshot.track.subtitle.uri || snapshot.track.subtitle.data) {
+        try {
+          await _applySubtitle(adapter, snapshot.track.subtitle);
+        } on Object {
+          if (_session._current(generation, adapter)) {
+            _session._notice(
+              'Some previous tracks are unavailable on this stream.',
+            );
+          }
+        }
+      }
+      return;
+    }
     final audio = _matchAudio(snapshot.track.audio, tracks.audio);
     final subtitle = _matchSubtitle(snapshot.track.subtitle, tracks.subtitle);
     bool unavailable = false;
@@ -786,34 +897,34 @@ class TrackController {
         ),
       );
       if (video != null) {
-        await player.setVideoTrack(video);
+        await adapter.selectVideoTrack(video);
       } else {
         unavailable = true;
       }
     }
-    if (!_session._current(generation, player)) return;
+    if (!_session._current(generation, adapter)) return;
     if (audio != null) {
-      await player.setAudioTrack(audio);
+      await adapter.selectAudioTrack(audio);
     } else {
-      await player.setAudioTrack(AudioTrack.auto());
+      await adapter.selectAudioTrack(AudioTrack.auto());
       unavailable = true;
     }
-    if (!_session._current(generation, player)) return;
+    if (!_session._current(generation, adapter)) return;
     if (subtitle != null) {
-      await player.setSubtitleTrack(subtitle);
+      await adapter.setSubtitleTrack(subtitle);
     } else if (snapshot.track.subtitle.uri || snapshot.track.subtitle.data) {
-      await _applySubtitle(player, snapshot.track.subtitle);
+      await _applySubtitle(adapter, snapshot.track.subtitle);
     } else {
-      await player.setSubtitleTrack(SubtitleTrack.no());
+      await adapter.setSubtitleTrack(SubtitleTrack.no());
       unavailable = true;
     }
-    if (_session._current(generation, player) && unavailable) {
+    if (_session._current(generation, adapter) && unavailable) {
       _session._notice('Some previous tracks are unavailable on this stream.');
     }
   }
 
   Future<void> _openAtSnapshot(
-    Player player,
+    PlaybackAdapter adapter,
     Uri uri,
     _PlaybackSnapshot snapshot,
     int generation, {
@@ -826,9 +937,10 @@ class TrackController {
     var opened = false;
     var duration = Duration.zero;
     var tracks = const Tracks();
+    final isVideoPlayer = adapter.kind == PlaybackBackendKind.videoPlayer;
     void check() {
       if (!opened || ready.isCompleted) return;
-      if (!_session._current(generation, player)) {
+      if (!_session._current(generation, adapter)) {
         ready.complete(false);
         return;
       }
@@ -841,7 +953,8 @@ class TrackController {
       }
       if (hasVideo ||
           (kIsWeb && duration > Duration.zero) ||
-          player.state.width != null) {
+          (isVideoPlayer && duration > Duration.zero) ||
+          adapter.videoWidth != null) {
         ready.complete(true);
       }
     }
@@ -851,11 +964,11 @@ class TrackController {
     }
 
     _cancelReadyWait = cancel;
-    final durationSub = player.stream.duration.listen((value) {
+    final durationSub = adapter.durationStream.listen((value) {
       duration = value;
       check();
     });
-    final tracksSub = player.stream.tracks.listen((value) {
+    final tracksSub = adapter.tracksStream.listen((value) {
       tracks = value;
       check();
     });
@@ -863,69 +976,57 @@ class TrackController {
       _externalSubtitleIds.clear();
       _hasTracksEvent = false;
       _tracks = const Tracks();
-      await openPlayer(
-        player,
-        Media(
-          uri.toString(),
-          httpHeaders: _session.widget.streamSource.headersFor(uri),
-        ),
+      await adapter.open(
+        uri,
+        headers: _session.widget.streamSource.headersFor(uri),
         play: false,
       );
-      if (!_session._current(generation, player)) return;
+      if (!_session._current(generation, adapter)) return;
       if (timelineReady != null && _session._timeline == HlsTimeline.unknown) {
         // Keep the backup paused until its timeline is known. Source
         // invalidation also releases this wait through the readiness completer.
         await Future.any<void>([timelineReady, ready.future.then((_) {})]);
-        if (!_session._current(generation, player)) return;
+        if (!_session._current(generation, adapter)) return;
       }
       opened = true;
-      if (duration <= Duration.zero) duration = player.state.duration;
+      if (duration <= Duration.zero) duration = adapter.duration;
       if (!tracks.video.any((t) => t.id != 'auto' && t.id != 'no')) {
-        tracks = player.state.tracks;
+        tracks = adapter.tracks;
       }
       check();
       if (!await ready.future.timeout(
         _reopenReadyTimeout,
         onTimeout: () => false,
       )) {
-        if (!_session._current(generation, player)) return;
+        if (!_session._current(generation, adapter)) return;
         throw StateError('Media did not become ready');
       }
-      if (!_session._current(generation, player)) return;
+      if (!_session._current(generation, adapter)) return;
       await _restoreTracks(
-        player,
+        adapter,
         snapshot,
         generation,
         restoreVideo: restoreVideo,
       );
-      if (!_session._current(generation, player)) return;
-      await player.setRate(snapshot.rate);
-      if (!_session._current(generation, player)) return;
-      await player.setVolume(_session._muted ? 0 : 100);
-      if (!_session._current(generation, player)) return;
+      if (!_session._current(generation, adapter)) return;
+      await adapter.setRate(snapshot.rate);
+      if (!_session._current(generation, adapter)) return;
+      await adapter.setVolume(_session._muted ? 0 : 100);
+      if (!_session._current(generation, adapter)) return;
       final restorePosition =
           snapshot.timeline == HlsTimeline.vod &&
           _session._timeline == HlsTimeline.vod &&
           snapshot.position > Duration.zero &&
           duration > Duration.zero;
-      final canSeek =
-          restorePosition &&
-          (kIsWeb ||
-              player.platform is! NativePlayer ||
-              (await readNativePlayerProperty(player, 'seekable') == 'yes' &&
-                  await readNativePlayerProperty(
-                        player,
-                        'partially-seekable',
-                      ) !=
-                      'yes'));
-      if (!_session._current(generation, player)) return;
+      final canSeek = restorePosition && await adapter.isFullySeekable();
+      if (!_session._current(generation, adapter)) return;
       if (canSeek) {
-        await player.seek(
+        await adapter.seek(
           snapshot.position > duration ? duration : snapshot.position,
         );
       }
-      if (!_session._current(generation, player)) return;
-      if (snapshot.playing) await player.play();
+      if (!_session._current(generation, adapter)) return;
+      if (snapshot.playing) await adapter.play();
     } finally {
       if (identical(_cancelReadyWait, cancel)) _cancelReadyWait = null;
       await durationSub.cancel();
@@ -960,10 +1061,12 @@ class TrackController {
     HlsVariant? adaptiveFrom,
   }) async {
     final adaptive = adaptiveFrom != null;
-    final player = _session._player;
+    final adapter = _session._adapter;
+    final player = _session._mediaKitPlayer;
     final master = _session._activeUri;
     final generation = _session._loadGeneration;
-    if (player == null ||
+    if (adapter == null ||
+        player == null ||
         master == null ||
         _switchingQuality ||
         (!adaptive &&
@@ -984,36 +1087,36 @@ class TrackController {
     // Mark synchronously, before the first await, to prevent duplicate switches.
     _switchingQuality = true;
     var before = _session._snapshot();
-    final deadline = _startQualityDeadline(player, generation, () => before);
+    final deadline = _startQualityDeadline(adapter, generation, () => before);
     final previous = adaptiveFrom ?? _selectedVariant ?? _adaptiveVariant;
     var changed = false;
     _beginQualityTransition(immediate: !adaptive);
     await _session._enqueue(() async {
-      if (!_session._current(generation, player)) return;
+      if (!_session._current(generation, adapter)) return;
       bool reopened = false;
       try {
-        await _holdSwitchFrame(player, generation);
-        if (!_session._current(generation, player)) return;
+        await _holdSwitchFrame(adapter, generation);
+        if (!_session._current(generation, adapter)) return;
         before = _session._snapshot();
         if (!kIsWeb) await _setBitrate(player, variant);
-        if (!_session._current(generation, player)) return;
+        if (!_session._current(generation, adapter)) return;
         reopened = true;
         // On native, always reopen the master. mpv's bitrate preference chooses
         // a default rendition without dropping the master audio/subtitle groups.
         final target = kIsWeb ? (variant?.uri ?? master) : master;
         await _openAtSnapshot(
-          player,
+          adapter,
           target,
           before,
           generation,
           restoreVideo: false,
         );
-        if (!_session._current(generation, player)) return;
+        if (!_session._current(generation, adapter)) return;
         if (adaptive &&
             await _readActiveBitrate(player) != variant?.bandwidth) {
           throw StateError('Native player did not select the adaptive bitrate');
         }
-        if (!_session._current(generation, player)) return;
+        if (!_session._current(generation, adapter)) return;
         _session._update(() {
           _adaptiveVariant = adaptive ? variant : null;
           if (!adaptive) _selectedVariant = variant;
@@ -1021,7 +1124,7 @@ class TrackController {
         changed = true;
         _session._host._ready(generation);
       } on Object {
-        if (!_session._current(generation, player)) return;
+        if (!_session._current(generation, adapter)) return;
         if (!reopened) {
           // No media was changed; do not interrupt healthy playback.
           if (!adaptive) {
@@ -1032,15 +1135,15 @@ class TrackController {
         } else {
           try {
             if (!kIsWeb) await _setBitrate(player, previous);
-            if (!_session._current(generation, player)) return;
+            if (!_session._current(generation, adapter)) return;
             await _openAtSnapshot(
-              player,
+              adapter,
               kIsWeb ? (previous?.uri ?? master) : master,
               before,
               generation,
               restoreVideo: true,
             );
-            if (!_session._current(generation, player)) return;
+            if (!_session._current(generation, adapter)) return;
             _session._host._ready(generation);
             if (!adaptive) {
               _session._notice(
@@ -1048,7 +1151,7 @@ class TrackController {
               );
             }
           } on Object {
-            if (!_session._current(generation, player)) return;
+            if (!_session._current(generation, adapter)) return;
             _switchingQuality = false;
             _session._host._startupReady = false;
             _session._host._startupMediaDiscovered = false;
@@ -1062,7 +1165,7 @@ class TrackController {
       } finally {
         deadline.cancel();
         _finishQualityTransition(
-          player,
+          adapter,
           generation,
           before.position,
           changedVideo: reopened,
@@ -1073,31 +1176,48 @@ class TrackController {
   }
 
   Future<void> _selectVideo(VideoTrack track) => _session._command((
-    player,
+    adapter,
   ) async {
     final generation = _session._loadGeneration;
     if (!_videoOptions.any((t) => t.id == track.id)) {
       throw StateError('Video track no longer available');
     }
     if (track.id == _selectedTrack.video.id && track.id != 'auto') return;
+    if (adapter.kind == PlaybackBackendKind.videoPlayer) {
+      if (adapter.usesBitratePreferenceQuality &&
+          track.id != 'auto' &&
+          (track.bitrate == null || track.bitrate! <= 0)) {
+        throw UnsupportedError(
+          'This quality cannot be selected because it has no bitrate metadata.',
+        );
+      }
+      final changed = await adapter.selectVideoTrack(track);
+      if (!_session._current(generation, adapter)) return;
+      if (!changed) {
+        _session._notice('Could not select that video quality.');
+      } else {
+        _session._update(() => _selectedVariant = null);
+      }
+      return;
+    }
     _switchingQuality = true;
     var before = _session._snapshot();
-    final deadline = _startQualityDeadline(player, generation, () => before);
+    final deadline = _startQualityDeadline(adapter, generation, () => before);
     var changed = false;
     _beginQualityTransition(immediate: true);
     try {
-      await _holdSwitchFrame(player, generation);
-      if (!_session._current(generation, player)) return;
+      await _holdSwitchFrame(adapter, generation);
+      if (!_session._current(generation, adapter)) return;
       before = _session._snapshot();
-      await player.setVideoTrack(track);
-      if (_session._current(generation, player)) {
+      await adapter.selectVideoTrack(track);
+      if (_session._current(generation, adapter)) {
         changed = true;
         _session._update(() => _selectedVariant = null);
       }
     } finally {
       deadline.cancel();
       _finishQualityTransition(
-        player,
+        adapter,
         generation,
         before.position,
         changedVideo: changed,
@@ -1106,6 +1226,40 @@ class TrackController {
   }, 'Could not select that video quality.');
 
   Future<void> _openQualityPicker() async {
+    if (_isVideoPlayer) {
+      final adapter = _session._adapter;
+      final generation = _session._loadGeneration;
+      if (adapter == null) return;
+      await adapter.refreshTracks();
+      if (!_session._current(generation, adapter)) return;
+      if (!adapter.supportsVideoTrackSelection) {
+        _session._notice(
+          'Manual quality selection is unavailable on this device. Using automatic quality.',
+        );
+        return;
+      }
+      final options = _videoOptions;
+      if (options.length <= 1) {
+        _session._notice(
+          'Manual quality selection is unavailable for this stream. Using automatic quality.',
+        );
+        return;
+      }
+      await _openTrackPicker<VideoTrack>(
+        title: 'Video quality',
+        options: options,
+        labelOf: (t) {
+          if (t.id == 'auto') return 'Auto';
+          final name = _videoTrackName(t);
+          return adapter.usesBitratePreferenceQuality
+              ? '$name (preferred)'
+              : name;
+        },
+        isSelected: (t) => t.id == _selectedTrack.video.id,
+        onSelected: _selectVideo,
+      );
+      return;
+    }
     final nativeOptions = _videoOptions;
     final useNative =
         !kIsWeb &&
@@ -1143,32 +1297,46 @@ class TrackController {
   }
 
   Future<void> _selectAudio(AudioTrack track) =>
-      _session._command((player) async {
+      _session._command((adapter) async {
+        final generation = _session._loadGeneration;
+        if (adapter.kind == PlaybackBackendKind.videoPlayer) {
+          if (!_concreteAudioTracks.any((t) => t.id == track.id)) {
+            throw StateError('Audio track no longer available');
+          }
+          if (track.id == _selectedTrack.audio.id) return;
+          final changed = await adapter.selectAudioTrack(track);
+          if (_session._current(generation, adapter) && !changed) {
+            _session._notice('Could not select that audio track.');
+          }
+          return;
+        }
         if (!_audioOptions.any((t) => t.id == track.id)) {
           throw StateError('Audio track no longer available');
         }
         if (track.id == _selectedTrack.audio.id) return;
-        await player.setAudioTrack(track);
+        await adapter.selectAudioTrack(track);
       }, 'Could not select that audio track.');
 
-  Future<void> _applySubtitle(Player player, SubtitleTrack track) async {
+  Future<void> _applySubtitle(
+    PlaybackAdapter adapter,
+    SubtitleTrack track,
+  ) async {
+    final isVideoPlayer = adapter.kind == PlaybackBackendKind.videoPlayer;
     if (!track.uri) {
-      if (kIsWeb) {
-        await setWebCaptionTrack(player, track);
-      } else {
-        await player.setSubtitleTrack(track);
-      }
+      await adapter.setSubtitleTrack(track);
       return;
     }
     // A fallback URI can already have been loaded by sub-add. Reuse the
     // engine-assigned ID instead of adding a duplicate external subtitle.
-    final knownId = _externalSubtitleIds[track.id];
-    if (knownId != null &&
-        _availableSubtitleTracks.any((t) => t.id == knownId)) {
-      await player.setSubtitleTrack(
-        _availableSubtitleTracks.firstWhere((t) => t.id == knownId),
-      );
-      return;
+    if (!isVideoPlayer) {
+      final knownId = _externalSubtitleIds[track.id];
+      if (knownId != null &&
+          _availableSubtitleTracks.any((t) => t.id == knownId)) {
+        await adapter.setSubtitleTrack(
+          _availableSubtitleTracks.firstWhere((t) => t.id == knownId),
+        );
+        return;
+      }
     }
     final generation = _session._loadGeneration;
     final uri = Uri.parse(track.id);
@@ -1176,63 +1344,91 @@ class TrackController {
     final source = _session.widget.streamSource;
     var subtitle = track;
     if (kIsWeb ||
+        isVideoPlayer ||
         source.headersFor(uri).isNotEmpty ||
         (activeUri != null && source.headersFor(activeUri).isNotEmpty)) {
-      final response = await ScopedHttp(source.headersFor).text(uri);
-      final content = response.body.trimLeft();
-      if (content.startsWith('#EXTM3U') ||
-          (kIsWeb && !content.startsWith('WEBVTT'))) {
-        throw UnsupportedError(
-          'This subtitle requires a standalone text rendition',
-        );
+      String content;
+      if (isVideoPlayer && _externalSubtitleData.containsKey(track.id)) {
+        content = _externalSubtitleData[track.id]!;
+      } else {
+        final response = await ScopedHttp(source.headersFor).text(uri);
+        final rawBody = response.body.replaceFirst('\uFEFF', '').trimLeft();
+        if (isVideoPlayer && rawBody.startsWith('#EXTM3U')) {
+          final assembled = await loadHlsVodWebVttSubtitle(
+            rawBody,
+            response.uri,
+            source.headersFor,
+            isCurrent: () => _session._current(generation, adapter),
+          );
+          if (assembled == null || !_session._current(generation, adapter)) {
+            return;
+          }
+          content = assembled;
+          _externalSubtitleData[track.id] = content;
+        } else if (rawBody.startsWith('#EXTM3U') ||
+            (kIsWeb && !rawBody.startsWith('WEBVTT'))) {
+          throw UnsupportedError(
+            'This subtitle requires a standalone text rendition',
+          );
+        } else {
+          content = rawBody;
+          if (isVideoPlayer) _externalSubtitleData[track.id] = content;
+        }
       }
       subtitle = SubtitleTrack.data(
         content,
         title: track.title,
         language: track.language,
       );
-      if (!_session._current(generation, player)) return;
-      if (kIsWeb) {
-        await setWebCaptionTrack(player, subtitle);
-        if (_session._current(generation, player)) {
+      if (!_session._current(generation, adapter)) return;
+      if (kIsWeb || isVideoPlayer) {
+        await adapter.setSubtitleTrack(subtitle);
+        if (_session._current(generation, adapter)) {
           _externalSubtitleIds[track.id] = subtitle.id;
         }
         return;
       }
     }
+    final player = (adapter as MediaKitPlaybackAdapter).player;
     final before = (await readNativePlayerProperty(
       player,
       'current-tracks/sub/id',
     )).trim();
-    if (!_session._current(generation, player)) return;
-    await player.setSubtitleTrack(subtitle);
+    if (!_session._current(generation, adapter)) return;
+    await adapter.setSubtitleTrack(subtitle);
     final id = (await readNativePlayerProperty(
       player,
       'current-tracks/sub/id',
     )).trim();
-    if (!_session._current(generation, player)) return;
+    if (!_session._current(generation, adapter)) return;
     if (id.isEmpty || id == 'no' || id == 'auto' || id == before) {
       final previous = _availableSubtitleTracks
           .where((t) => t.id == before)
           .firstOrNull;
-      await player.setSubtitleTrack(previous ?? SubtitleTrack.no());
+      await adapter.setSubtitleTrack(previous ?? SubtitleTrack.no());
       throw StateError('External subtitle could not be confirmed');
     }
     _externalSubtitleIds[track.id] = id;
   }
 
   Future<void> _selectSubtitle(SubtitleTrack track) =>
-      _session._command((player) async {
+      _session._command((adapter) async {
         final generation = _session._loadGeneration;
         if (track.id == _selectedTrack.subtitle.id ||
             (track.id != 'no' && _isSubtitleOptionSelected(track))) {
           return;
         }
-        if (!_subtitleOptions.any((t) => t.id == track.id)) {
+        final available = _isVideoPlayer
+            ? buildSubtitleOptions(
+                detectedTracks: const [],
+                hlsRenditions: _hlsSubtitleRenditions,
+              )
+            : _subtitleOptions;
+        if (!available.any((t) => t.id == track.id)) {
           throw StateError('Subtitle track no longer available');
         }
-        await _applySubtitle(player, track);
-        if (!_session._current(generation, player)) return;
+        await _applySubtitle(adapter, track);
+        if (!_session._current(generation, adapter)) return;
         if (track.id != 'no') _preferredCaption = track;
       }, 'Could not select that subtitle track.');
 
@@ -1432,7 +1628,7 @@ class TrackController {
   }) async {
     if (_switchingQuality) return;
     final generation = _session._loadGeneration;
-    final player = _session._player;
+    final adapter = _session._adapter;
     _session._hideTimer?.cancel();
     final choice = await TrackPicker.show<T>(
       context: _session.context,
@@ -1442,8 +1638,8 @@ class TrackController {
       labelOf: labelOf,
       isSelected: isSelected,
     );
-    if (!_session._current(generation, player)) return;
+    if (!_session._current(generation, adapter)) return;
     if (choice != null) await onSelected(choice);
-    if (_session._current(generation, player)) _session._scheduleAutoHide();
+    if (_session._current(generation, adapter)) _session._scheduleAutoHide();
   }
 }

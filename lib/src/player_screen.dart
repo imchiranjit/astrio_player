@@ -18,13 +18,17 @@ import 'models/hls_variant.dart';
 import 'models/hls_rendition.dart';
 import 'models/vtt_thumbnail_cue.dart';
 import 'services/hls_manifest_service.dart';
+import 'services/hls_webvtt_subtitles.dart';
 import 'services/hls_adaptation.dart';
 import 'services/hls_segments.dart';
 import 'services/scoped_http.dart';
 import 'services/stream_uri_service.dart';
 import 'services/thumbnail_service.dart';
-import 'services/web_caption_tracks.dart';
 import 'services/native_player_properties.dart';
+import 'services/playback_backend.dart';
+import 'services/playback_adapter.dart';
+import 'services/media_kit_playback_adapter.dart';
+import 'services/video_player_playback_adapter.dart';
 import 'widgets/player_theme.dart';
 import 'widgets/player_hud.dart';
 import 'widgets/track_picker.dart';
@@ -57,7 +61,7 @@ class AstrioPlayer extends StatefulWidget {
     this.onMessage,
   });
 
-  /// Initializes media_kit and the optional fullscreen integration.
+  /// Initializes the platform media engine (when needed) and optional fullscreen.
   static Future<void> initialize() => initializeAstrioPlayer();
 
   final StreamSource streamSource;
@@ -88,6 +92,7 @@ class _PlayerScreenState extends State<AstrioPlayer> {
   Timer? _seekFeedbackTimer;
   bool? _seekFeedbackForward;
   (VideoState, EdgeInsets)? _subtitleLayout;
+  EdgeInsets _captionPadding = const SubtitleViewConfiguration().padding;
   bool _subtitleLayoutPending = false;
 
   @override
@@ -284,7 +289,9 @@ class _PlayerScreenState extends State<AstrioPlayer> {
         ? null
         : _controller.thumbnailCueAt(previewPosition);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    if (hasActiveVideo && widget.videoViewBuilder == null) {
+    final usesCustomMediaKitView =
+        widget.videoViewBuilder != null && _controller.isMediaKitBackend;
+    if (hasActiveVideo && !usesCustomMediaKitView) {
       _scheduleSubtitleLayout(bottomInset);
     } else {
       _subtitleLayout = null;
@@ -343,7 +350,7 @@ class _PlayerScreenState extends State<AstrioPlayer> {
                       playing: _controller.playing,
                       buffering: buffering && !qualitySwitchBuffering,
                       footerKey: _footerKey,
-                      onFooterSizeChanged: widget.videoViewBuilder == null
+                      onFooterSizeChanged: !usesCustomMediaKitView
                           ? () => _scheduleSubtitleLayout(bottomInset)
                           : null,
                       muted: _controller.muted,
@@ -444,14 +451,21 @@ class _PlayerScreenState extends State<AstrioPlayer> {
   }
 
   void _positionSubtitles(double bottomInset) {
-    final video = _videoKey.currentState;
-    if (video == null) return;
-
     final restingPadding = const SubtitleViewConfiguration().padding;
     final footerHeight = _footerKey.currentContext?.size?.height;
     final padding = footerHeight == null
         ? restingPadding
         : restingPadding.copyWith(bottom: bottomInset + footerHeight + 8);
+
+    if (!_controller.isMediaKitBackend) {
+      if (_captionPadding != padding && mounted) {
+        setState(() => _captionPadding = padding);
+      }
+      return;
+    }
+
+    final video = _videoKey.currentState;
+    if (video == null) return;
     if (_subtitleLayout == (video, padding)) return;
 
     _subtitleLayout = (video, padding);
@@ -498,13 +512,12 @@ class _PlayerScreenState extends State<AstrioPlayer> {
   }
 
   Widget _buildVideoSurface() {
-    final controller = _controller.videoController!;
-    return widget.videoViewBuilder?.call(controller, _controller.videoFit) ??
-        Video(
-          key: _videoKey,
-          controller: controller,
-          fit: _controller.videoFit,
-          controls: NoVideoControls,
-        );
+    final adapter = _controller.adapter!;
+    return adapter.buildView(
+      videoKey: _videoKey,
+      fit: _controller.videoFit,
+      videoViewBuilder: widget.videoViewBuilder,
+      captionPadding: _captionPadding,
+    );
   }
 }

@@ -1,11 +1,14 @@
 # Astrio Player
 
 A reusable Flutter **package** (not an Android/iOS add-to-app Flutter module).
-The package includes the refactored Astrio HLS playback engine, controllers,
-services, models and player UI.
+It uses Flutter's `video_player` on native Android and iOS, and `media_kit` on
+Linux, macOS, Windows, and web (including mobile browsers). Both engines sit
+behind an internal playback adapter and share the same HLS controllers,
+services, models, and player UI.
 
 Version 0.1.0. Private by default (`publish_to: none`). Use Flutter 3.50+
-and Dart 3.14+ with the included dependency constraints.
+and Dart 3.14+ with the included dependency constraints. For full API,
+lifecycle, and backend details, see [DOCUMENTATION.md](DOCUMENTATION.md).
 
 ## 1. Install in any Flutter project
 
@@ -32,11 +35,12 @@ dependencies:
     path: packages/astrio_player
 ```
 
-Run `flutter pub get` in the consuming app. The player dependencies (media_kit,
-media_kit_video, media_kit_libs_video, dio, flutter_fullscreen and material_ui)
-are resolved transitively. The host does not need to copy any
-controller or widget files. On this Flutter SDK the general-purpose material_ui
-package is the supported Material widget library.
+Run `flutter pub get` in the consuming app. The player dependencies
+(`video_player`, `media_kit`, `media_kit_video`, `media_kit_libs_video`, `dio`,
+`flutter_fullscreen`, `material_ui`, and `web`) are resolved transitively. The
+host does not need to copy any controller or widget files. On this Flutter SDK
+the general-purpose `material_ui` package is the supported Material widget
+library.
 
 You can also push the package to a private Git repository and use a Git
 dependency with a pinned tag/commit:
@@ -63,10 +67,11 @@ Future<void> main() async {
 }
 ```
 
-The initializer calls WidgetsFlutterBinding.ensureInitialized(),
-MediaKit.ensureInitialized(), and attempts to initialize the optional
-fullscreen plugin. Call it before constructing the player. If fullscreen
-is unavailable, normal bounded playback can still work.
+The initializer calls `WidgetsFlutterBinding.ensureInitialized()`, runs
+`MediaKit.ensureInitialized()` on desktop and web (skipping it on native
+Android and iOS, which use `video_player`), and attempts to initialize the
+optional fullscreen plugin. Call it before constructing the player. If
+fullscreen is unavailable, normal bounded playback can still work.
 
 ## 3. Use the widget
 
@@ -145,9 +150,10 @@ backup, subtitle server, or thumbnail CDN its own headers, add an entry in
 `httpHeadersByOrigin`. An explicit entry replaces the default headers for
 that origin. For app-managed fetches, native redirects resolve the headers
 again at each hop. On web, app-managed requests with custom headers require a
-URL that responds directly. Nested media requests issued by mpv or browser
-playback are governed by those engines. Use trusted playlist and media
-origins for authenticated playback.
+URL that responds directly. Nested media requests issued by ExoPlayer, AVPlayer, mpv, or browser playback
+are governed by those engines. Use trusted playlist and media origins for
+authenticated playback. Headers are resolved again when failing over to each
+backup candidate.
 
 Pass a new StreamSource to the existing widget to reload if the media URL,
 thumbnail URLs, headers or host alternatives change. Changing only the title
@@ -165,11 +171,17 @@ headers and hosts collections as immutable; do not mutate them in place.
 | fullscreenOnMobile | false | Opt into immersive landscape on opening a mobile player |
 | restoreOrientations | [] | Orientation policy to restore |
 | restoreSystemUiMode | edgeToEdge | System UI mode to restore |
-| enableHardwareAcceleration | true | Prefer hardware renderer/decoder |
-| hwdec | null | Override decoder; default Linux vaapi-copy, elsewhere auto-safe |
-| cacheSizeBytes | 134217728 | In-memory forward and backward packet cache limits, in bytes per direction |
-| enableAdaptiveBitrate | true | Adjust quality during native HLS playback in Auto mode |
-| debugLogging | false | Enable detailed native player diagnostics |
+| enableHardwareAcceleration | true | Prefer hardware renderer/decoder (`media_kit` only) |
+| hwdec | null | Override `media_kit` decoder; default Linux `vaapi-copy`, elsewhere `auto-safe` |
+| cacheSizeBytes | 134217728 | In-memory forward and backward packet cache limits in bytes per direction (desktop `media_kit`) |
+| enableAdaptiveBitrate | true | Astrio adaptive quality loop for native desktop `media_kit` Auto mode (mobile uses platform ABR) |
+| debugLogging | false | Enable detailed player diagnostics |
+
+### Injection hooks
+
+- `manifestFetcher`: used on all backends for HLS master/variant metadata.
+- `playerFactory`: always routes to the `media_kit` adapter (including on Android and iOS) to keep existing custom integrations and tests compatible.
+- `videoViewBuilder`: replaces the default `Video` surface on the `media_kit` backend only; it is not invoked on the default mobile `video_player` path.
 
 Configuration settings related to native engine initialization apply on a
 new source/player; use widget replacement/key if you need to recreate the
@@ -193,17 +205,35 @@ Also replace old player screen imports with
 headers explicitly, and enable mobile fullscreen/back button if desired.
 The package does not contain your catalog backend or old /home route.
 
-## 5. Native platform integration
+## 5. Platform backends and integration
 
-- Android: the consuming app requires INTERNET permission in
-  android/app/src/main/AndroidManifest.xml (included in example).
-- Linux Ubuntu/Debian: media_kit uses system libmpv. Install with
-  `sudo apt install libmpv-dev mpv` if it is absent.
+| Platform | Backend | Notes |
+|---|---|---|
+| Android (native) | `video_player` (`video_player_android` / ExoPlayer) | Requires `INTERNET` permission (included in example). Uses `VideoFormat.hls` hint, origin-scoped HTTP headers, platform HLS ABR in Auto mode, ExoPlayer track overrides, and standalone or VOD HLS WebVTT captions. |
+| iOS (native) | `video_player` (`video_player_avfoundation` / AVPlayer) | HTTPS recommended. Uses origin-scoped HTTP headers, platform HLS ABR in Auto mode, `preferredPeakBitRate` quality selection on iOS 15+, concrete audio tracks, and standalone or VOD HLS WebVTT captions. |
+| Linux | `media_kit` (libmpv) | Install `sudo apt install libmpv-dev mpv` if absent. Default `hwdec` is `vaapi-copy`. |
+| macOS | `media_kit` (libmpv) | Enable `com.apple.security.network.client` in DebugProfile and Release entitlements (included in example). HTTPS recommended. |
+| Windows | `media_kit` (libmpv) | Uses standard Flutter runner and `media_kit_libs_video`. |
+| Web (including mobile browsers) | `media_kit` (web) | Explicit `!kIsWeb` routing keeps mobile browsers on the existing web playback path. |
+
+### Mobile `video_player` behavior (Android & iOS)
+
+With the resolved `video_player` (`2.14.1` with `video_player_android 2.13.0`
+and `video_player_avfoundation 2.12.6`):
+
+- **Quality**: **Auto** delegates HLS adaptation to ExoPlayer/AVPlayer and keeps the master playlist open. Android applies ExoPlayer track overrides and verifies the selected state via `getVideoTracks()`. iOS 15+ applies `preferredPeakBitRate` (labeled `(preferred)`) and refuses bitrate-less tracks; iOS 13–14 exposes no variants. When unavailable, the menu keeps **Quality** showing `Auto` and notifies on tap.
+- **Audio**: concrete tracks only (no Auto reset API); selections are verified against `getAudioTracks()`. When unsupported or empty, the menu keeps **Audio** showing `Unavailable` and notifies on tap.
+- **Subtitles**: `video_player` has no API for embedded/in-band subtitle selection. For `#EXT-X-MEDIA:TYPE=SUBTITLES` entries with a URI, Astrio loads standalone `WEBVTT`/`SRT` files and also fetches/merges **VOD HLS WebVTT subtitle playlists** (`#EXTM3U` with `#EXT-X-ENDLIST` or `#EXT-X-PLAYLIST-TYPE:VOD`) with origin-scoped headers, caching assembled captions per session and rendering them above the HUD footer. Live, encrypted, or non-WebVTT playlists show a clear notice. When no URI-bearing subtitle renditions exist, the menu keeps **Subtitles** showing `Unavailable` and notifies on tap.
+- **Recovery**: confirmed VOD-to-VOD failover preserves and restores the previous playback position; live failover starts at the backend's live position.
+- **Desktop options**: `cacheSizeBytes`, `enableHardwareAcceleration`, `hwdec`, mpv demuxer flags, and Astrio's desktop adaptation loop do not apply on mobile `video_player`.
+
+### Desktop & web `media_kit` integration
+
 - Linux newer Flutter/Wayland: the existing EGL-context rendering patch is
-  an upstream media_kit_video dependency issue, not something this Dart
+  an upstream `media_kit_video` dependency issue, not something this Dart
   package can repair. Your existing Astrio project already has a patched
   plugin. To reuse that patch in another host or the example, add a local
-  **host-app-level** pubspec_overrides.yaml:
+  **host-app-level** `pubspec_overrides.yaml`:
   ```yaml
   dependency_overrides:
     media_kit_video:
@@ -211,19 +241,15 @@ The package does not contain your catalog backend or old /home route.
   ```
   Change the path to your own clone. The archive does not redistribute the
   patched plugin or contain machine-specific dependency overrides.
-- macOS: enable com.apple.security.network.client in DebugProfile and Release
-  entitlements (included in example). iOS/macOS HTTPS is recommended;
-  insecure HTTP may be blocked by platform transport security.
-- Windows/iOS/Android/macOS: use normal Flutter platform setup; their native
-  media dependencies are supplied by media_kit_libs_video.
-- Web: playback depends on browser/media_kit's HTML media path. Native FFmpeg
-  demuxer settings, packet disk caching, VAAPI and arbitrary custom headers
+- Web: playback depends on browser/`media_kit`'s HTML media path. Native FFmpeg
+  demuxer settings, packet caching, VAAPI and arbitrary custom headers
   do not apply to web. HLS with unusual URL suffixes / separate tracks may
   need browser-compatible server delivery. Do not weaken browser security.
 
-Native behaviors depend on the version of libmpv/FFmpeg, supported codecs,
-graphics device and platform permissions. Native HLS packet caching uses
-memory, so there is no playback cache file that grows during a long session.
+On desktop (`media_kit`), behaviors depend on the version of libmpv/FFmpeg,
+supported codecs, graphics device and platform permissions. Desktop HLS packet
+caching uses memory, so there is no playback cache file that grows during a long
+session.
 The default budget is 128 MiB per direction. Hosts can reduce
 `cacheSizeBytes` to trade cache size for memory use. The legacy
 `diskCache` argument is deprecated. For seekable native HLS
@@ -248,6 +274,7 @@ uses the browser's HLS playback behavior.
 
 Official references:
 - https://docs.flutter.dev/packages-and-plugins/developing-packages
+- https://pub.dev/packages/video_player
 - https://pub.dev/packages/media_kit
 - https://mpv.io/manual/stable/
 
@@ -272,17 +299,19 @@ From the package root:
 flutter pub get
 dart analyze lib test tool
 flutter test
-dart --packages=.dart_tool/package_config.json tool/player_parser_checks.dart
 ```
 
-Validation performed: independent offline dependency resolution and static
-analysis of the package and example; 12 standalone parser regression checks.
-Widget and model tests are included; the Flutter test runner was blocked
-by the sandbox denying its localhost server socket, so these tests could not
-execute. Actual live playback, hardware acceleration,
-track switches and platform runner builds need to be
-verified on a device. No integration with the original project was attempted
-or applied.
+Validation performed: `dart analyze lib test tool` reports no issues, and
+`flutter test` passes all 41 tests (including backend routing, mobile
+`video_player` adapter/widget regression tests, VOD HLS WebVTT subtitle
+assembly, recovery, HUD compact/large-text layout, subtitles, HTTP header
+scoping, and HLS adaptation/timeline/segment tests). Real-device playback,
+hardware acceleration, authenticated nested HLS requests, platform track
+switching, and browser HLS/CORS behavior still need verification on target
+Android, iOS, desktop, and web devices.
+
+Note: `tool/player_parser_checks.dart` imports Flutter's `dart:ui` indirectly
+and cannot be invoked with standalone Dart.
 
 ## 7. Directory structure
 
@@ -301,11 +330,16 @@ astrio_player/
 ├── test/
 ├── tool/
 ├── pubspec.yaml
+├── DOCUMENTATION.md
 └── README.md
 ```
 
-The controller parts share an internal library so the single serialized
-native command queue, load-generation identity and private session state stay
-coordinated. Public consumers import only
-`package:astrio_player/astrio_player.dart`. Do not import controller parts
+Key internal files include the playback backend router and adapters
+(`services/playback_backend.dart`, `services/playback_adapter.dart`,
+`services/media_kit_playback_adapter.dart`,
+`services/video_player_playback_adapter.dart`) and the VOD HLS WebVTT subtitle
+loader (`services/hls_webvtt_subtitles.dart`). The controller parts share an
+internal library so the single serialized command queue, load-generation
+identity and private session state stay coordinated. Public consumers import
+only `package:astrio_player/astrio_player.dart`. Do not import controller parts
 directly; their implementation is internal.

@@ -104,7 +104,7 @@ class HostFailoverService {
     if (!_session._current(generation) ||
         !_startupReady ||
         !_session._wantPlaying ||
-        (_session._player?.state.completed == true && !_errorSinceProgress) ||
+        (_session._adapter?.completed == true && !_errorSinceProgress) ||
         _session._track._switchingQuality) {
       return;
     }
@@ -112,7 +112,7 @@ class HostFailoverService {
       _stallTimer = null;
       if (_session._current(generation) &&
           _session._wantPlaying &&
-          (_session._player?.state.completed != true || _errorSinceProgress) &&
+          (_session._adapter?.completed != true || _errorSinceProgress) &&
           !_session._track._switchingQuality) {
         _handleFailure(
           generation,
