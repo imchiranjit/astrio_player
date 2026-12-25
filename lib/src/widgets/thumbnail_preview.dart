@@ -63,11 +63,7 @@ class ThumbnailPreview extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
               child: Text(
                 _formatPosition(position),
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
+                style: playerTimeStyle.copyWith(fontSize: 12),
               ),
             ),
           ],

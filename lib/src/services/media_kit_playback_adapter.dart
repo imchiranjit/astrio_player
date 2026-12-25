@@ -148,9 +148,12 @@ class MediaKitPlaybackAdapter extends PlaybackAdapter {
   Future<void> seek(Duration position) => player.seek(position);
 
   @override
-  Future<void> setVolume(double volume) => isNativeMediaKit
-      ? setNativePlayerProperty(player, 'volume', volume == 0 ? '0' : '100')
-      : player.setVolume(volume);
+  Future<void> setVolume(double volume) {
+    final clamped = volume.clamp(0.0, 100.0);
+    return isNativeMediaKit
+        ? setNativePlayerProperty(player, 'volume', clamped.round().toString())
+        : player.setVolume(clamped);
+  }
 
   @override
   Future<void> setRate(double rate) => player.setRate(rate);

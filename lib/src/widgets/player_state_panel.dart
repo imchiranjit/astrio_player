@@ -58,6 +58,7 @@ class PlayerStatePanel extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: playerPanelColor,
                       borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0x26ffffff)),
                     ),
                     child: Padding(
                       padding: const EdgeInsets.all(12),

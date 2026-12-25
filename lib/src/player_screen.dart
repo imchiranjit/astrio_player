@@ -91,6 +91,7 @@ class _PlayerScreenState extends State<AstrioPlayer> {
   final _playerFocus = FocusNode(debugLabel: 'Video player');
   Timer? _seekFeedbackTimer;
   bool? _seekFeedbackForward;
+  bool _hudMounted = true;
   (VideoState, EdgeInsets)? _subtitleLayout;
   EdgeInsets _captionPadding = const SubtitleViewConfiguration().padding;
   bool _subtitleLayoutPending = false;
@@ -247,18 +248,20 @@ class _PlayerScreenState extends State<AstrioPlayer> {
     unawaited(_controller.seek.seekBy(Duration(seconds: forward ? 10 : -10)));
   }
 
-  Widget _touchSeekFeedback(bool forward) {
+  Widget _touchSeekFeedback(BuildContext context, bool forward) {
+    final reducedMotion = playerReducedMotion(context);
     return IgnorePointer(
       child: ExcludeSemantics(
         child: Align(
           alignment: Alignment(forward ? 0.62 : -0.62, 0),
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: const Color(0xee192331),
-              borderRadius: BorderRadius.circular(18),
+              color: playerPanelColor,
+              borderRadius: BorderRadius.circular(reducedMotion ? 12 : 24),
+              border: Border.all(color: const Color(0x26ffffff)),
             ),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -280,6 +283,8 @@ class _PlayerScreenState extends State<AstrioPlayer> {
   Widget _buildPlayer(BuildContext context) {
     final hasActiveVideo = _controller.hasActiveVideo;
     final showHud = _controller.hudVisible || !hasActiveVideo;
+    if (showHud) _hudMounted = true;
+    final reducedMotion = playerReducedMotion(context);
     final switchFrame = _controller.tracks.switchFrame;
     final qualitySwitchBuffering =
         hasActiveVideo && _controller.qualitySwitchBuffering;
@@ -336,78 +341,107 @@ class _PlayerScreenState extends State<AstrioPlayer> {
                       _videoGestureZone(forward: true),
                     ],
                   ),
-                if (showHud)
-                  Focus(
-                    canRequestFocus: false,
-                    onFocusChange: _controller.setHudFocus,
-                    child: PlayerHud(
-                      title: widget.streamSource.title,
-                      subtitle: widget.streamSource.subtitle,
-                      inactiveContent: hasActiveVideo
-                          ? null
-                          : _buildInactivePanel(context),
-                      hasActiveVideo: hasActiveVideo,
-                      playing: _controller.playing,
-                      buffering: buffering && !qualitySwitchBuffering,
-                      footerKey: _footerKey,
-                      onFooterSizeChanged: !usesCustomMediaKitView
-                          ? () => _scheduleSubtitleLayout(bottomInset)
-                          : null,
-                      muted: _controller.muted,
-                      locked: _controller.locked,
-                      isFullscreen: _controller.isFullscreen,
-                      showBackButton: widget.config.showBackButton,
-                      showUrlSettings: widget.config.showUrlSettings,
-                      showFullscreenToggle:
-                          _controller.fullscreenEnabled &&
-                          !(_controller.isMobileTarget &&
-                              widget.config.fullscreenOnMobile),
-                      enableHoverPreview: !_controller.isMobilePlatform,
-                      videoFit: _controller.videoFit,
-                      position: _controller.seek.displayPosition,
-                      duration: _controller.duration,
-                      bufferedPosition: _controller.bufferedPosition,
-                      isLiveStream: _controller.isLiveStream,
-                      previewPosition: previewPosition,
-                      seekPreviewCue: previewCue,
-                      thumbnailError: previewPosition == null
-                          ? null
-                          : _controller.thumbnailError,
-                      thumbnailHeaders: previewCue == null
-                          ? const {}
-                          : widget.streamSource.headersFor(previewCue.imageUri),
-                      rate: _controller.rate,
-                      selectedQuality: _controller.tracks.selectedQuality,
-                      selectedAudio: _controller.tracks.selectedAudio,
-                      selectedSubtitle: _controller.tracks.selectedSubtitle,
-                      onBack: _controller.back,
-                      onOpenSettings: _controller.openUrlSettings,
-                      onOpenQuality: _controller.tracks.openQualityPicker,
-                      onOpenAudio: _controller.tracks.openAudioPicker,
-                      onOpenSubtitles: _controller.tracks.openSubtitlePicker,
-                      onToggleLock: _controller.toggleLock,
-                      onToggleFullscreen: _controller.toggleFullscreen,
-                      onToggleVideoFit: _controller.toggleVideoFit,
-                      onTogglePlayPause: _controller.togglePlayPause,
-                      onToggleMute: _controller.toggleMute,
-                      onSeekBy: _controller.seek.seekBy,
-                      onSeekPointerDown: _controller.seek.pointerDown,
-                      onSeekPointerMove: _controller.seek.pointerMove,
-                      onSeekPointerEnd: _controller.seek.pointerEnd,
-                      onSeekPreview: _controller.seek.preview,
-                      onHoverPreview: _controller.seek.hoverPreview,
-                      onHoverExit: _controller.seek.hoverExit,
-                      onSeekTo: (target) =>
-                          unawaited(_controller.seek.seekTo(target)),
-                      onOpenSpeed: _controller.tracks.openSpeedPicker,
-                      captionsEnabled: _controller.tracks.captionsEnabled,
-                      onToggleCaptions: _controller.tracks.captionsAvailable
-                          ? _controller.tracks.toggleCaptions
-                          : null,
+                if (showHud || _hudMounted)
+                  IgnorePointer(
+                    ignoring: !showHud,
+                    child: AnimatedOpacity(
+                      opacity: showHud ? 1 : 0,
+                      duration: reducedMotion
+                          ? Duration.zero
+                          : Duration(milliseconds: showHud ? 150 : 300),
+                      curve: showHud ? Curves.easeOut : Curves.easeIn,
+                      onEnd: () {
+                        if (!mounted) return;
+                        final visibleNow =
+                            _controller.hudVisible ||
+                            !_controller.hasActiveVideo;
+                        if (!visibleNow && _hudMounted) {
+                          setState(() => _hudMounted = false);
+                        }
+                      },
+                      child: Focus(
+                        canRequestFocus: false,
+                        onFocusChange: _controller.setHudFocus,
+                        child: PlayerHud(
+                          title: widget.streamSource.title,
+                          subtitle: widget.streamSource.subtitle,
+                          inactiveContent: hasActiveVideo
+                              ? null
+                              : _buildInactivePanel(context),
+                          hasActiveVideo: hasActiveVideo,
+                          playing: _controller.playing,
+                          buffering: buffering && !qualitySwitchBuffering,
+                          completed: _controller.completed,
+                          footerKey: _footerKey,
+                          onFooterSizeChanged: !usesCustomMediaKitView
+                              ? () => _scheduleSubtitleLayout(bottomInset)
+                              : null,
+                          muted: _controller.muted,
+                          volume: _controller.volume,
+                          locked: _controller.locked,
+                          isFullscreen: _controller.isFullscreen,
+                          showBackButton: widget.config.showBackButton,
+                          showUrlSettings: widget.config.showUrlSettings,
+                          showFullscreenToggle:
+                              _controller.fullscreenEnabled &&
+                              !(_controller.isMobileTarget &&
+                                  widget.config.fullscreenOnMobile),
+                          enableHoverPreview: !_controller.isMobilePlatform,
+                          isMobile: _controller.isMobilePlatform,
+                          videoFit: _controller.videoFit,
+                          position: _controller.seek.displayPosition,
+                          duration: _controller.duration,
+                          bufferedPosition: _controller.bufferedPosition,
+                          isLiveStream: _controller.isLiveStream,
+                          previewPosition: previewPosition,
+                          seekPreviewCue: previewCue,
+                          thumbnailError: previewPosition == null
+                              ? null
+                              : _controller.thumbnailError,
+                          thumbnailHeaders: previewCue == null
+                              ? const {}
+                              : widget.streamSource.headersFor(
+                                  previewCue.imageUri,
+                                ),
+                          rate: _controller.rate,
+                          selectedQuality: _controller.tracks.selectedQuality,
+                          selectedAudio: _controller.tracks.selectedAudio,
+                          selectedSubtitle: _controller.tracks.selectedSubtitle,
+                          onBack: _controller.back,
+                          onOpenSettings: _controller.openUrlSettings,
+                          onOpenQuality: _controller.tracks.openQualityPicker,
+                          onOpenAudio: _controller.tracks.openAudioPicker,
+                          onOpenSubtitles:
+                              _controller.tracks.openSubtitlePicker,
+                          onOpenAudioSubtitles:
+                              _controller.tracks.openAudioSubtitlesPicker,
+                          onToggleLock: _controller.toggleLock,
+                          onToggleFullscreen: _controller.toggleFullscreen,
+                          onToggleVideoFit: _controller.toggleVideoFit,
+                          onTogglePlayPause: _controller.togglePlayPause,
+                          onReplay: _controller.replay,
+                          onToggleMute: _controller.toggleMute,
+                          onSetVolume: _controller.setVolume,
+                          onSeekBy: _controller.seek.seekBy,
+                          onSeekPointerDown: _controller.seek.pointerDown,
+                          onSeekPointerMove: _controller.seek.pointerMove,
+                          onSeekPointerEnd: _controller.seek.pointerEnd,
+                          onSeekPreview: _controller.seek.preview,
+                          onHoverPreview: _controller.seek.hoverPreview,
+                          onHoverExit: _controller.seek.hoverExit,
+                          onSeekTo: (target) =>
+                              unawaited(_controller.seek.seekTo(target)),
+                          onOpenSpeed: _controller.tracks.openSpeedPicker,
+                          captionsEnabled: _controller.tracks.captionsEnabled,
+                          onToggleCaptions: _controller.tracks.captionsAvailable
+                              ? _controller.tracks.toggleCaptions
+                              : null,
+                        ),
+                      ),
                     ),
                   ),
                 if (hasActiveVideo && _seekFeedbackForward != null)
-                  _touchSeekFeedback(_seekFeedbackForward!),
+                  _touchSeekFeedback(context, _seekFeedbackForward!),
                 if (qualitySwitchBuffering ||
                     (buffering && (!showHud || _controller.locked)))
                   IgnorePointer(
@@ -453,9 +487,10 @@ class _PlayerScreenState extends State<AstrioPlayer> {
   void _positionSubtitles(double bottomInset) {
     final restingPadding = const SubtitleViewConfiguration().padding;
     final footerHeight = _footerKey.currentContext?.size?.height;
+    // The footer scrim already includes the bottom safe-area inset.
     final padding = footerHeight == null
-        ? restingPadding
-        : restingPadding.copyWith(bottom: bottomInset + footerHeight + 8);
+        ? restingPadding.copyWith(bottom: restingPadding.bottom + bottomInset)
+        : restingPadding.copyWith(bottom: footerHeight + 8);
 
     if (!_controller.isMediaKitBackend) {
       if (_captionPadding != padding && mounted) {

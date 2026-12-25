@@ -157,17 +157,18 @@ When enabled, the editor shows the active URL and accepts a valid HTTP(S) replac
 | Play / pause | Requests autoplay on a fresh open. The UI follows engine events while the controller tracks whether playback is intended, including during buffering and recovery. |
 | Rewind / forward | Jumps 10 seconds when duration is positive. Compact layouts can move these actions into settings. |
 | Seek bar | Displays elapsed position and buffered extent within the duration. A drag previews the target, and finishing commits the seek. Tapping can seek directly. |
-| Time display | Shows elapsed and total time for finite playback where space allows. Shows `Live` for a classified live stream or when duration is unavailable. A live stream with a positive engine duration can expose its seek window. |
-| Mute | Toggles volume between 0 and 100. The mute state is reapplied when creating or reopening a session. |
-| Speed | Offers `0.5×`, `1×`, `1.25×`, `1.5×` and `2×`. The displayed selection follows the engine's rate event. |
-| Quality, audio, subtitles | Open modal pickers. Settings displays the current selection. The caption toggle is offered when captions are available. |
+| Time display | Shows remaining time at the right of the seek bar by default; tapping toggles between remaining and elapsed / total. Shows a red dot and `Live` for a classified live stream or when duration is unavailable. |
+| Mute / volume | Toggles mute (restoring the previous non-zero volume). On desktop, hovering Mute reveals a continuous 0–100 volume slider. |
+| Speed | Horizontal picker with `0.5×`, `1×`, `1.25×`, `1.5×`, and `2×` stops. The displayed selection follows the engine's rate event. |
+| Audio, subtitles & quality | Desktop (`≥ 900 px`) exposes a combined two-column **Audio & subtitles** panel, speed button, and quality button in the bottom bar; Settings retains quality, audio, subtitles, speed, fill/fit, lock, URL settings, and displaced controls. Mobile landscape places Speed, Lock, and Audio & subtitles as labeled bottom actions. |
 | Fill / fit | Toggles `BoxFit.cover` and `BoxFit.contain`. The default is contain. |
-| Lock | Hides transport and playback settings and disables playback shortcuts and double taps. Surface taps can still reveal or hide the HUD, including its unlock action. |
+| Lock | Hides transport and settings and disables playback shortcuts and double taps. Tapping reveals only a bottom-center **Unlock** button. |
+| Finished / Replay | When finite VOD playback completes, a centered **Replay** button restarts from `00:00`. |
 | Fullscreen | Uses the initialized fullscreen plugin. Native mobile startup fullscreen hides the HUD's fullscreen toggle. A dedicated route is appropriate when the player should occupy the full window. |
 
 Desktop pointer movement reveals the HUD. The cursor is hidden over the desktop player when the HUD is hidden. An unlocked mouse click on the video requests player focus and toggles play or pause. A touch tap toggles the HUD. Android and iOS target-platform layouts map left and right double taps to −10 and +10 seconds when duration is positive. Feedback lasts 650 ms. Other target platforms map a double tap to fullscreen when available.
 
-The HUD starts visible. Its four-second auto-hide timer is armed during playback and suspended during a seek pointer gesture, when locked, or when paused. Traditional keyboard focus within the HUD keeps it visible. The player uses safe-area padding, labels and tooltips, and a playback-position slider with time semantics. The seek bar reserves a 48 logical pixel interaction height. The layout can move controls into settings instead of shrinking all actions into one row.
+The HUD starts visible and fades in over 150 ms / out over 300 ms (instant when reduced motion is enabled). Its four-second auto-hide timer is armed during playback and suspended during a seek pointer gesture, when locked, or when paused. Traditional keyboard focus within the HUD keeps it visible, and focused controls show a 2 px white ring. The player uses safe-area padding (32 px horizontal edge padding on wide desktop, 16 px on mobile), labels and tooltips, and a playback-position slider with time semantics (4 px track / 12 px dot resting, 6 px track / 18 px dot active, 48 px touch target).
 
 Representative layout thresholds are in logical pixels. The header can be omitted below 154 px of active height, with optional back navigation available in settings. The slider requires at least 112 px of height and positive duration. Width below 600 px can use centered transport when height permits, with a 220 px height threshold or 258 px when scaled 12 px text exceeds 17 px. The dedicated quality control needs 720 px of width, or 860 px in that large-text layout. A dedicated captions toggle requires 360 px of width. Settings retains track pickers and conditionally offers back, skip, mute, and fullscreen when those controls are displaced.
 

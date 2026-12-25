@@ -51,7 +51,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
       await tester.pump();
       expect(platform.subtitleSelection, '1');
-      expect(find.byTooltip('Turn captions off'), findsOneWidget);
+      expect(find.byTooltip('Audio & subtitles (captions on)'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();

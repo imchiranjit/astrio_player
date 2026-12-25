@@ -634,13 +634,102 @@ class TrackController {
     if (next != null) await _selectSubtitle(next);
   }
 
-  Future<void> openSpeedPicker() => _openTrackPicker<double>(
-    title: 'Playback speed',
-    options: const [0.5, 1, 1.25, 1.5, 2],
-    labelOf: (speed) => '$speed×',
-    isSelected: (speed) => speed == _session.rate,
-    onSelected: _session.selectRate,
-  );
+  Future<void> openAudioSubtitlesPicker() async {
+    final adapter = _session._adapter;
+    final generation = _session._loadGeneration;
+    if (adapter == null || _switchingQuality) return;
+    _session._hideTimer?.cancel();
+
+    final dialogContext = _session.context;
+    if (_isVideoPlayer) {
+      await adapter.refreshTracks();
+      if (!_session._current(generation, adapter) || !dialogContext.mounted) {
+        return;
+      }
+    }
+
+    final audioUnavailable =
+        _isVideoPlayer &&
+            (!adapter.supportsAudioTrackSelection ||
+                _concreteAudioTracks.isEmpty)
+        ? 'Not available for this stream.'
+        : null;
+    final audioItems = _isVideoPlayer
+        ? [
+            for (final track in _concreteAudioTracks)
+              TrackMenuOption<AudioTrack>(
+                value: track,
+                label: _audioTrackName(track),
+                selected: track.id == _selectedTrack.audio.id,
+              ),
+          ]
+        : [
+            for (final track in _audioOptions)
+              TrackMenuOption<AudioTrack>(
+                value: track,
+                label: _audioLabel(track),
+                selected: track.id == _selectedTrack.audio.id,
+              ),
+          ];
+
+    final subtitleUnavailable =
+        _isVideoPlayer && !_hasMobileStandaloneSubtitles
+        ? (_hlsSubtitleRenditions.isNotEmpty
+              ? 'Embedded HLS subtitles unavailable on mobile.'
+              : 'Not available for this stream.')
+        : null;
+    final subtitleSource = _isVideoPlayer
+        ? buildSubtitleOptions(
+            detectedTracks: const [],
+            hlsRenditions: _hlsSubtitleRenditions,
+          )
+        : _subtitleOptions;
+    final subtitleItems = [
+      for (final track in subtitleSource)
+        TrackMenuOption<SubtitleTrack>(
+          value: track,
+          label: _subtitleLabel(track),
+          selected: _isSubtitleOptionSelected(track),
+        ),
+    ];
+
+    await TrackPicker.showAudioSubtitles<AudioTrack, SubtitleTrack>(
+      context: dialogContext,
+      accentColor: _session.widget.config.accentColor,
+      isMobile: _session._isMobilePlatform,
+      audioOptions: audioItems,
+      audioUnavailableMessage: audioUnavailable,
+      onSelectAudio: _selectAudio,
+      onAudioUnavailable: () => _session._notice(
+        'Audio track selection is unavailable for this stream.',
+      ),
+      subtitleOptions: subtitleItems,
+      subtitleUnavailableMessage: subtitleUnavailable,
+      onSelectSubtitle: _selectSubtitle,
+      onSubtitleUnavailable: () => _session._notice(
+        _hlsSubtitleRenditions.isNotEmpty
+            ? 'Embedded HLS subtitle selection is unavailable on mobile playback.'
+            : 'Subtitles are unavailable for this stream on mobile playback.',
+      ),
+    );
+    if (_session._current(generation, adapter)) _session._scheduleAutoHide();
+  }
+
+  Future<void> openSpeedPicker() async {
+    if (_switchingQuality) return;
+    final generation = _session._loadGeneration;
+    final adapter = _session._adapter;
+    _session._hideTimer?.cancel();
+    final choice = await TrackPicker.showSpeed(
+      context: _session.context,
+      accentColor: _session.widget.config.accentColor,
+      options: const [0.5, 1, 1.25, 1.5, 2],
+      currentRate: _session.rate,
+    );
+    if (!_session._current(generation, adapter)) return;
+    if (choice != null) await _session.selectRate(choice);
+    if (_session._current(generation, adapter)) _session._scheduleAutoHide();
+  }
 
   Future<void> _refreshAutoTrackIds(int generation) async {
     final lookupGeneration = ++_autoTrackLookupGeneration;
@@ -1011,7 +1100,7 @@ class TrackController {
       if (!_session._current(generation, adapter)) return;
       await adapter.setRate(snapshot.rate);
       if (!_session._current(generation, adapter)) return;
-      await adapter.setVolume(_session._muted ? 0 : 100);
+      await adapter.setVolume(_session._muted ? 0 : _session._volume);
       if (!_session._current(generation, adapter)) return;
       final restorePosition =
           snapshot.timeline == HlsTimeline.vod &&

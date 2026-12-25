@@ -4,7 +4,7 @@ import '../models/vtt_thumbnail_cue.dart';
 import 'player_theme.dart';
 import 'thumbnail_preview.dart';
 
-class SeekBar extends StatelessWidget {
+class SeekBar extends StatefulWidget {
   const SeekBar({
     super.key,
     required this.position,
@@ -23,6 +23,7 @@ class SeekBar extends StatelessWidget {
     required this.onHoverExit,
     required this.onSeekTo,
   });
+
   final Duration position, duration;
   final Duration bufferedPosition;
   final Duration? previewPosition;
@@ -37,19 +38,30 @@ class SeekBar extends StatelessWidget {
   final VoidCallback onHoverExit;
 
   @override
+  State<SeekBar> createState() => _SeekBarState();
+}
+
+class _SeekBarState extends State<SeekBar> {
+  bool _hovered = false;
+  bool _dragging = false;
+
+  @override
   Widget build(BuildContext context) {
-    final durationMs = duration.inMilliseconds;
+    final durationMs = widget.duration.inMilliseconds;
     if (durationMs <= 0) return const SizedBox.shrink();
-    final positionMs = position.inMilliseconds.clamp(0, durationMs);
-    final bufferedMs = bufferedPosition.inMilliseconds.clamp(
+    final positionMs = widget.position.inMilliseconds.clamp(0, durationMs);
+    final bufferedMs = widget.bufferedPosition.inMilliseconds.clamp(
       positionMs,
       durationMs,
     );
-    final previewMs = (previewPosition ?? position).inMilliseconds.clamp(
-      0,
-      durationMs,
-    );
+    final previewMs = (widget.previewPosition ?? widget.position).inMilliseconds
+        .clamp(0, durationMs);
     final rtl = Directionality.of(context) == TextDirection.rtl;
+    final active = _hovered || _dragging;
+    final reducedMotion = playerReducedMotion(context);
+    final trackHeight = active ? 6.0 : 4.0;
+    final thumbRadius = active && !reducedMotion ? 9.0 : (active ? 8.0 : 6.0);
+
     return SizedBox(
       height: 48,
       child: LayoutBuilder(
@@ -58,23 +70,26 @@ class SeekBar extends StatelessWidget {
           if (width <= 0) return const SizedBox.shrink();
           final inset = width >= 48 ? 12.0 : 0.0;
           final trackWidth = width - 2 * inset;
+          final hasVisualPreview =
+              widget.seekPreviewCue != null || widget.thumbnailError != null;
           final previewWidth = width
-              .clamp(
-                0.0,
-                seekPreviewCue == null && thumbnailError == null ? 76.0 : 144.0,
-              )
+              .clamp(0.0, hasVisualPreview ? 160.0 : 76.0)
               .toDouble();
           final progress = previewMs / durationMs;
           final previewX = inset + (rtl ? 1 - progress : progress) * trackWidth;
           return MouseRegion(
-            onHover: enableHoverPreview
+            onEnter: widget.enableHoverPreview
+                ? (_) => setState(() => _hovered = true)
+                : null,
+            onHover: widget.enableHoverPreview
                 ? (event) {
+                    if (!_hovered) setState(() => _hovered = true);
                     final fraction =
                         ((event.localPosition.dx - inset) / trackWidth).clamp(
                           0.0,
                           1.0,
                         );
-                    onHoverPreview(
+                    widget.onHoverPreview(
                       Duration(
                         milliseconds:
                             (durationMs * (rtl ? 1 - fraction : fraction))
@@ -83,23 +98,28 @@ class SeekBar extends StatelessWidget {
                     );
                   }
                 : null,
-            onExit: enableHoverPreview ? (_) => onHoverExit() : null,
+            onExit: widget.enableHoverPreview
+                ? (_) {
+                    setState(() => _hovered = false);
+                    widget.onHoverExit();
+                  }
+                : null,
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                // Leave this slot in place to preserve the active slider drag.
+                // Keep this slot in place to preserve the active slider drag.
                 Positioned(
                   left: (previewX - previewWidth / 2)
                       .clamp(0.0, width - previewWidth)
                       .toDouble(),
                   bottom: 44,
                   child: IgnorePointer(
-                    child: previewPosition != null
+                    child: widget.previewPosition != null
                         ? ThumbnailPreview(
-                            cue: seekPreviewCue,
-                            error: thumbnailError,
-                            position: previewPosition!,
-                            headers: thumbnailHeaders,
+                            cue: widget.seekPreviewCue,
+                            error: widget.thumbnailError,
+                            position: widget.previewPosition!,
+                            headers: widget.thumbnailHeaders,
                             width: previewWidth,
                           )
                         : const SizedBox.shrink(),
@@ -109,21 +129,31 @@ class SeekBar extends StatelessWidget {
                   child: SliderTheme(
                     data: SliderTheme.of(context).copyWith(
                       activeTrackColor: playerAccent(context),
-                      inactiveTrackColor: const Color(0x55e8f0ff),
-                      secondaryActiveTrackColor: const Color(0xaac4cfdd),
+                      inactiveTrackColor: playerTrackEmpty,
+                      secondaryActiveTrackColor: playerTrackBuffered,
                       thumbColor: playerAccent(context),
-                      overlayColor: playerAccent(context)
-                          .withValues(alpha: 0.2),
-                      trackHeight: 3.5,
-                      thumbShape: const RoundSliderThumbShape(
-                        enabledThumbRadius: 6,
+                      overlayColor: playerAccent(
+                        context,
+                      ).withValues(alpha: 0.2),
+                      trackHeight: trackHeight,
+                      thumbShape: RoundSliderThumbShape(
+                        enabledThumbRadius: thumbRadius,
                       ),
                     ),
                     child: Listener(
-                      onPointerDown: onSeekPointerDown,
-                      onPointerMove: onSeekPointerMove,
-                      onPointerUp: onSeekPointerEnd,
-                      onPointerCancel: onSeekPointerEnd,
+                      onPointerDown: (event) {
+                        setState(() => _dragging = true);
+                        widget.onSeekPointerDown(event);
+                      },
+                      onPointerMove: widget.onSeekPointerMove,
+                      onPointerUp: (event) {
+                        if (_dragging) setState(() => _dragging = false);
+                        widget.onSeekPointerEnd(event);
+                      },
+                      onPointerCancel: (event) {
+                        if (_dragging) setState(() => _dragging = false);
+                        widget.onSeekPointerEnd(event);
+                      },
                       child: Semantics(
                         label: 'Playback position',
                         child: Slider(
@@ -135,11 +165,12 @@ class SeekBar extends StatelessWidget {
                               formatPlaybackTime(
                                 Duration(milliseconds: value.round()),
                               ),
-                          onChanged: (value) => onSeekPreview(
+                          onChanged: (value) => widget.onSeekPreview(
                             Duration(milliseconds: value.round()),
                           ),
-                          onChangeEnd: (value) =>
-                              onSeekTo(Duration(milliseconds: value.round())),
+                          onChangeEnd: (value) => widget.onSeekTo(
+                            Duration(milliseconds: value.round()),
+                          ),
                         ),
                       ),
                     ),

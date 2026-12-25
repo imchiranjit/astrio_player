@@ -35,7 +35,10 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
       (_wantPlaying || _track._switchingQuality) &&
       _track._qualitySwitchBuffering;
   bool get playing => _playing;
+  bool get completed =>
+      _adapter?.completed == true && !isLiveStream && _duration > Duration.zero;
   bool get muted => _muted;
+  double get volume => _volume;
   bool get locked => _locked;
   bool get hudVisible => _hudVisible;
   bool get isFullscreen => _isFullscreen;
@@ -67,7 +70,9 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
 
   Future<void> openUrlSettings() => _openUrlSettingsDialog();
   Future<void> togglePlayPause() => _togglePlayPause();
+  Future<void> replay() => _replay();
   Future<void> toggleMute() => _toggleMute();
+  Future<void> setVolume(double volume) => _setVolume(volume);
 
   void toggleLock() => _update(() {
     _locked = !_locked;
@@ -128,6 +133,8 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   bool _playing = false;
   bool _buffering = false;
   bool _muted = false;
+  double _volume = 100.0;
+  double _lastNonZeroVolume = 100.0;
   bool _hudVisible = true;
   bool _locked = false;
   bool _isFullscreen = false;
@@ -637,7 +644,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         }
         await adapter.configure(cacheSizeBytes: widget.config.cacheSizeBytes);
         if (!_current(generation, adapter)) return;
-        await adapter.setVolume(_muted ? 0 : 100);
+        await adapter.setVolume(_muted ? 0 : _volume);
         if (!_current(generation, adapter)) return;
         HlsVariant? initialVariant = bitratePreference;
         final chooseStartupBitrate =
@@ -846,13 +853,37 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     }
   }, 'Could not change playback state.');
 
+  Future<void> _replay() => _command((adapter) async {
+    final generation = _loadGeneration;
+    await adapter.seek(Duration.zero);
+    if (!_current(generation, adapter)) return;
+    await adapter.play();
+    if (!_current(generation, adapter)) return;
+    _update(() {
+      _position = Duration.zero;
+      _wantPlaying = true;
+    });
+    _host._watchStall(generation);
+    _scheduleAutoHide();
+  }, 'Could not replay this stream.');
+
   Future<void> _toggleMute() async {
     _interact();
+    final target = _muted ? _lastNonZeroVolume : 0.0;
+    await _setVolume(target);
+  }
+
+  Future<void> _setVolume(double volume) async {
+    final clamped = volume.clamp(0.0, 100.0);
     await _command((adapter) async {
       final generation = _loadGeneration;
-      final muted = !_muted;
-      await adapter.setVolume(muted ? 0 : 100);
-      if (_current(generation, adapter)) _update(() => _muted = muted);
+      await adapter.setVolume(clamped);
+      if (!_current(generation, adapter)) return;
+      _update(() {
+        _volume = clamped;
+        _muted = clamped <= 0;
+        if (clamped > 0) _lastNonZeroVolume = clamped;
+      });
     }, 'Could not change volume.');
   }
 

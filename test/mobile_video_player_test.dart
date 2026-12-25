@@ -325,11 +325,17 @@ void main() {
         BoxFit.cover,
       );
 
-      // Mute maps 0..100 -> 0.0 on video_player.
-      await tester.tap(find.byTooltip('Mute'));
+      // Mute maps 0..100 -> 0.0 on video_player (reachable in Settings on mobile landscape).
+      await tester.tap(find.byTooltip('Playback settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Mute'));
       await settleFrames(tester);
       expect(record.volumes.last, 0.0);
-      expect(find.byTooltip('Unmute'), findsOneWidget);
+      await tester.tap(find.byTooltip('Playback settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('Unmute'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
 
       // Pause / play.
       final pausesBefore = record.pauseCalls;
