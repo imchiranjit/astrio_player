@@ -477,4 +477,83 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('live badge jumps to live when behind edge and shows subtitle loading', (
+    tester,
+  ) async {
+    const size = Size(1280, 720);
+    await tester.binding.setSurfaceSize(size);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var jumped = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => MediaQuery(
+            data: const MediaQueryData(size: size),
+            child: Theme(
+              data: playerTheme(context, null),
+              child: Material(
+                child: PlayerHud(
+                  title: 'Live event',
+                  subtitle: '',
+                  hasActiveVideo: true,
+                  playing: true,
+                  buffering: false,
+                  muted: false,
+                  locked: false,
+                  isFullscreen: false,
+                  showFullscreenToggle: true,
+                  showBackButton: true,
+                  showUrlSettings: false,
+                  enableHoverPreview: true,
+                  videoFit: BoxFit.contain,
+                  position: const Duration(minutes: 10),
+                  duration: const Duration(minutes: 15),
+                  isLiveStream: true,
+                  isBehindLiveEdge: true,
+                  onJumpToLive: () => jumped = true,
+                  subtitleLoading: true,
+                  previewPosition: null,
+                  seekPreviewCue: null,
+                  thumbnailError: null,
+                  thumbnailHeaders: const {},
+                  rate: 1,
+                  selectedQuality: 'Auto',
+                  selectedAudio: 'English',
+                  selectedSubtitle: 'Off',
+                  onBack: () {},
+                  onOpenSettings: () {},
+                  onOpenQuality: () {},
+                  onOpenAudio: () {},
+                  onOpenSubtitles: () {},
+                  onToggleLock: () {},
+                  onToggleFullscreen: () {},
+                  onToggleVideoFit: () {},
+                  onTogglePlayPause: () {},
+                  onToggleMute: () {},
+                  onSeekBy: (_) {},
+                  onSeekPointerDown: (_) {},
+                  onSeekPointerMove: (_) {},
+                  onSeekPointerEnd: (_) {},
+                  onSeekPreview: (_) {},
+                  onHoverPreview: (_) {},
+                  onHoverExit: () {},
+                  onSeekTo: (_) {},
+                  onOpenSpeed: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byTooltip('Loading subtitles…'), findsOneWidget);
+    await tester.tap(
+      find.bySemanticsLabel('Behind live edge. Tap to jump to live'),
+    );
+    expect(jumped, isTrue);
+    expect(tester.takeException(), isNull);
+  });
 }

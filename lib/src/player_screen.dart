@@ -84,7 +84,8 @@ class AstrioPlayer extends StatefulWidget {
 /// Compatibility name for existing Astrio integrations.
 typedef PlayerScreen = AstrioPlayer;
 
-class _PlayerScreenState extends State<AstrioPlayer> {
+class _PlayerScreenState extends State<AstrioPlayer>
+    with WidgetsBindingObserver {
   late final PlayerController _controller;
   final _videoKey = GlobalKey<VideoState>();
   final _footerKey = GlobalKey();
@@ -99,6 +100,7 @@ class _PlayerScreenState extends State<AstrioPlayer> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _controller = PlayerController(
       screen: () => widget,
       contextProvider: () => context,
@@ -132,7 +134,13 @@ class _PlayerScreenState extends State<AstrioPlayer> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _controller.onAppLifecycleChanged(state);
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _seekFeedbackTimer?.cancel();
     _playerFocus.dispose();
     _controller.removeListener(_refresh);
@@ -393,6 +401,9 @@ class _PlayerScreenState extends State<AstrioPlayer> {
                           duration: _controller.duration,
                           bufferedPosition: _controller.bufferedPosition,
                           isLiveStream: _controller.isLiveStream,
+                          isBehindLiveEdge: _controller.isBehindLiveEdge,
+                          onJumpToLive: _controller.jumpToLive,
+                          subtitleLoading: _controller.tracks.subtitleLoading,
                           previewPosition: previewPosition,
                           seekPreviewCue: previewCue,
                           thumbnailError: previewPosition == null
@@ -442,6 +453,53 @@ class _PlayerScreenState extends State<AstrioPlayer> {
                   ),
                 if (hasActiveVideo && _seekFeedbackForward != null)
                   _touchSeekFeedback(context, _seekFeedbackForward!),
+                if (_controller.isSwitchingHost && _controller.error == null)
+                  IgnorePointer(
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: SafeArea(
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 16),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: playerPanelColor,
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: const Color(0x26ffffff),
+                              ),
+                            ),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SizedBox.square(
+                                    dimension: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                  SizedBox(width: 8),
+                                  Text(
+                                    'Switching to backup server…',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 if (qualitySwitchBuffering ||
                     (buffering && (!showHud || _controller.locked)))
                   IgnorePointer(

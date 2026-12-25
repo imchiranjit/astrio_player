@@ -794,4 +794,63 @@ void main() {
     },
     variant: androidVariant,
   );
+
+  testWidgets(
+    'classifies terminal errors and pauses stall watchdog when backgrounded',
+    (tester) async {
+      // 1) 403 unauthorized surfaces a specific message.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AstrioPlayer(
+            streamSource: StreamSource.fromUrl('https://primary.test/auth.m3u8'),
+            config: const AstrioPlayerConfig(allowFullscreen: false),
+            manifestFetcher: (_, _) async => null,
+          ),
+        ),
+      );
+      await tester.pump();
+      fake.records.last.emitError('HTTP 403 Forbidden');
+      await settleFrames(tester);
+      expect(find.text('Playback unavailable'), findsOneWidget);
+      expect(
+        find.text('Access was denied or expired. Refresh the stream and try again.'),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settleFrames(tester);
+
+      // 2) Failover banner displays while switching to backup server.
+      fake.records.clear();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AstrioPlayer(
+            streamSource: StreamSource.fromUrl(
+              'https://primary.test/live.m3u8',
+              alternativeHosts: const ['backup.test'],
+            ),
+            config: const AstrioPlayerConfig(allowFullscreen: false),
+            manifestFetcher: (_, _) async => null,
+          ),
+        ),
+      );
+      await tester.pump();
+      fake.records.last.emitError('Network timeout');
+      await settleFrames(tester);
+      expect(find.text('Switching to backup server…'), findsOneWidget);
+      fake.records.last.emitInitialized(duration: const Duration(seconds: 60));
+      fake.records.last.emitPlaying(true);
+      await settleFrames(tester);
+      expect(find.text('Switching to backup server…'), findsNothing);
+
+      // 3) Backgrounding suppresses stall failover.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump(const Duration(seconds: 25));
+      expect(fake.records, hasLength(2));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settleFrames(tester);
+    },
+    variant: androidVariant,
+  );
 }

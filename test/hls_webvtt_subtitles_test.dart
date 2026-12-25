@@ -131,4 +131,103 @@ void main() {
     );
     expect(cancelled, isNull);
   });
+
+  test('priorityPosition emits partial progress and X-TIMESTAMP-MAP shifts only relative cues', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    final requested = <String>[];
+    server.listen((request) {
+      requested.add(request.uri.path);
+      request.response.headers.contentType = ContentType.text;
+      final index = int.tryParse(request.uri.path.replaceAll(RegExp(r'\D'), '')) ?? 0;
+      // 10-second segments starting at 0, 10, ..., 100.
+      // Give segment 10 a relative cue (00:01) with shifted MPEGTS so it shifts to 101s.
+      if (index == 10) {
+        request.response.write(
+          'WEBVTT\n'
+          'X-TIMESTAMP-MAP=MPEGTS:9000000,LOCAL:00:00:00.000\n\n'
+          '00:00:01.000 --> 00:00:03.000\nTarget window\n',
+        );
+      } else {
+        final startSec = index * 10;
+        final mm = (startSec ~/ 60).toString().padLeft(2, '0');
+        final ss = (startSec % 60).toString().padLeft(2, '0');
+        request.response.write(
+          'WEBVTT\n'
+          'X-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\n\n'
+          '00:$mm:$ss.000 --> 00:$mm:${(startSec % 60 + 2).toString().padLeft(2, '0')}.000\n'
+          'Cue $index\n',
+        );
+      }
+      request.response.close();
+    });
+
+    final buf = StringBuffer(
+      '#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-PLAYLIST-TYPE:VOD\n',
+    );
+    for (var i = 0; i < 12; i++) {
+      buf.writeln('#EXTINF:10.0,');
+      buf.writeln('seg$i.vtt');
+    }
+    buf.writeln('#EXT-X-ENDLIST');
+
+    final progressSnapshots = <String>[];
+    final base = Uri.parse('http://127.0.0.1:${server.port}/subs/en.m3u8');
+    final assembled = await loadHlsVodWebVttSubtitle(
+      buf.toString(),
+      base,
+      (_) => const {},
+      priorityPosition: const Duration(seconds: 102),
+      onProgress: progressSnapshots.add,
+    );
+
+    expect(progressSnapshots.length, greaterThanOrEqualTo(2));
+    expect(requested.first, '/subs/seg10.vtt');
+    final parsed = WebVTTCaptionFile(assembled!);
+    final target = parsed.captions.singleWhere((c) => c.text == 'Target window');
+    expect(target.start, const Duration(seconds: 101));
+  });
+
+  test('HlsLiveWebVttLoader polls incrementally and clamps target duration', () async {
+    expect(
+      parseHlsSubtitleTargetDuration('#EXTM3U\n#EXT-X-TARGETDURATION:1\n'),
+      const Duration(seconds: 2),
+    );
+    expect(
+      parseHlsSubtitleTargetDuration('#EXTM3U\n#EXT-X-TARGETDURATION:45\n'),
+      const Duration(seconds: 15),
+    );
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    final hits = <String, int>{};
+    server.listen((request) {
+      hits[request.uri.path] = (hits[request.uri.path] ?? 0) + 1;
+      request.response.headers.contentType = ContentType.text;
+      if (request.uri.path == '/s1.vtt') {
+        request.response.write('WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nLive 1\n');
+      } else {
+        request.response.write('WEBVTT\n\n00:00:05.000 --> 00:00:07.000\nLive 2\n');
+      }
+      request.response.close();
+    });
+
+    final base = Uri.parse('http://127.0.0.1:${server.port}/live.m3u8');
+    final loader = HlsLiveWebVttLoader((_) => const {});
+    final first = await loader.ingestPlaylist(
+      '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ns1.vtt\n',
+      base,
+    );
+    expect(first, contains('Live 1'));
+
+    final second = await loader.ingestPlaylist(
+      '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ns1.vtt\n#EXTINF:4,\ns2.vtt\n',
+      base,
+    );
+    expect(second, contains('Live 1'));
+    expect(second, contains('Live 2'));
+    // s1.vtt was not fetched a second time.
+    expect(hits['/s1.vtt'], 1);
+    expect(hits['/s2.vtt'], 1);
+  });
 }

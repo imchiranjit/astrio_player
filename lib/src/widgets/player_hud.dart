@@ -30,6 +30,9 @@ class PlayerHud extends StatefulWidget {
     required this.position,
     this.bufferedPosition = Duration.zero,
     this.isLiveStream = false,
+    this.isBehindLiveEdge = false,
+    this.onJumpToLive,
+    this.subtitleLoading = false,
     this.onToggleCaptions,
     this.captionsEnabled = false,
     required this.duration,
@@ -81,7 +84,8 @@ class PlayerHud extends StatefulWidget {
   final bool isMobile;
   final BoxFit videoFit;
   final Duration position, bufferedPosition;
-  final bool isLiveStream, captionsEnabled;
+  final bool isLiveStream, isBehindLiveEdge, subtitleLoading, captionsEnabled;
+  final VoidCallback? onJumpToLive;
   final VoidCallback? onToggleCaptions;
   final Duration duration;
   final Duration? previewPosition;
@@ -428,22 +432,40 @@ class _PlayerHudState extends State<PlayerHud> {
     );
 
     if (live) {
+      final canJump = widget.isBehindLiveEdge && widget.onJumpToLive != null;
+      final dotColor = canJump ? playerSecondaryText : playerAccent(context);
+      final badge = Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(
+              text: '●  ',
+              style: TextStyle(color: dotColor),
+            ),
+            TextSpan(text: 'Live', style: TextStyle(color: canJump ? playerSecondaryText : Colors.white)),
+          ],
+        ),
+        style: playerTimeStyle,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      );
+      if (!canJump) {
+        return Semantics(
+          label: 'Live stream',
+          excludeSemantics: true,
+          child: badge,
+        );
+      }
       return Semantics(
-        label: 'Live stream',
+        button: true,
+        label: 'Behind live edge. Tap to jump to live',
         excludeSemantics: true,
-        child: Text.rich(
-          TextSpan(
-            children: [
-              TextSpan(
-                text: '●  ',
-                style: TextStyle(color: playerAccent(context)),
-              ),
-              const TextSpan(text: 'Live'),
-            ],
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: widget.onJumpToLive,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: badge,
           ),
-          style: playerTimeStyle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
         ),
       );
     }
@@ -545,19 +567,39 @@ class _PlayerHudState extends State<PlayerHud> {
 
   Widget _audioSubtitlesButton(BuildContext context, {double? iconSize}) {
     final handler = widget.onOpenAudioSubtitles ?? widget.onOpenSubtitles;
-    final tooltip = widget.captionsEnabled
+    final tooltip = widget.subtitleLoading
+        ? 'Loading subtitles…'
+        : widget.captionsEnabled
         ? 'Audio & subtitles (captions on)'
         : 'Audio & subtitles';
     return IconButton(
       tooltip: tooltip,
       isSelected: widget.captionsEnabled,
       onPressed: handler,
-      icon: Icon(Icons.subtitles_outlined, size: iconSize),
-      selectedIcon: Icon(
-        Icons.subtitles_rounded,
-        size: iconSize,
-        color: playerAccent(context),
-      ),
+      icon: widget.subtitleLoading
+          ? SizedBox.square(
+              dimension: (iconSize ?? 24) * 0.75,
+              child: const CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+                semanticsLabel: 'Loading subtitles',
+              ),
+            )
+          : Icon(Icons.subtitles_outlined, size: iconSize),
+      selectedIcon: widget.subtitleLoading
+          ? SizedBox.square(
+              dimension: (iconSize ?? 24) * 0.75,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: playerAccent(context),
+                semanticsLabel: 'Loading subtitles',
+              ),
+            )
+          : Icon(
+              Icons.subtitles_rounded,
+              size: iconSize,
+              color: playerAccent(context),
+            ),
     );
   }
 
@@ -636,8 +678,12 @@ class _PlayerHudState extends State<PlayerHud> {
                 icon: widget.captionsEnabled
                     ? Icons.subtitles_rounded
                     : Icons.subtitles_outlined,
-                label: 'Audio & subtitles',
-                tooltip: widget.captionsEnabled
+                label: widget.subtitleLoading
+                    ? 'Loading captions…'
+                    : 'Audio & subtitles',
+                tooltip: widget.subtitleLoading
+                    ? 'Loading subtitles…'
+                    : widget.captionsEnabled
                     ? 'Audio & subtitles (captions on)'
                     : 'Audio & subtitles',
                 highlighted: widget.captionsEnabled,

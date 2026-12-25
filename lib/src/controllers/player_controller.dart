@@ -50,6 +50,11 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   Duration get duration => _duration;
   Duration get bufferedPosition => _adapter?.bufferedPosition ?? Duration.zero;
   bool get isLiveStream => _timeline == HlsTimeline.live;
+  bool get isBehindLiveEdge =>
+      isLiveStream &&
+      _duration > Duration.zero &&
+      (_duration - _position) > const Duration(seconds: 15);
+  bool get isSwitchingHost => _host._switchingHost;
   double get rate => _rate;
   String? get error => _error;
   String? get thumbnailError => _thumbnailError;
@@ -71,8 +76,27 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   Future<void> openUrlSettings() => _openUrlSettingsDialog();
   Future<void> togglePlayPause() => _togglePlayPause();
   Future<void> replay() => _replay();
+  Future<void> jumpToLive() => _jumpToLive();
   Future<void> toggleMute() => _toggleMute();
   Future<void> setVolume(double volume) => _setVolume(volume);
+
+  void onAppLifecycleChanged(AppLifecycleState state) {
+    if (_closing) return;
+    final backgrounded =
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached;
+    if (_appBackgrounded == backgrounded) return;
+    _appBackgrounded = backgrounded;
+    if (backgrounded) {
+      _host._cancelStall();
+      _hideTimer?.cancel();
+    } else if (_wantPlaying && _host._startupReady) {
+      _host._watchStall(_loadGeneration);
+      _scheduleAutoHide();
+    }
+  }
 
   void toggleLock() => _update(() {
     _locked = !_locked;
@@ -125,6 +149,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Future<void> _operations = Future<void>.value();
   bool _closing = false;
+  bool _appBackgrounded = false;
   bool _wantPlaying = true;
   Uri? _activeUri;
   bool _loading = false;
@@ -512,7 +537,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
       }),
       adapter.errorStream.listen((message) {
         if (!_current(generation, adapter) || message.isEmpty) return;
-        _host._playbackError(generation);
+        _host._playbackError(generation, message);
       }),
       adapter.completedStream.listen((completed) {
         if (!_current(generation, adapter) || !completed) return;
@@ -584,6 +609,8 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     if (resetCandidates) {
       _host._candidateUris = [uri];
       _host._candidateIndex = 0;
+      _host._switchingHost = false;
+      _host._lastErrorDetail = null;
     }
     final generation = ++_loadGeneration;
     _hideTimer?.cancel();
@@ -715,6 +742,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         _host._handleFailure(
           generation,
           reason: 'Open or recovery command failed',
+          errorDetail: error.toString(),
         );
       }
     });
@@ -728,6 +756,8 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     _update(() {
       _host._candidateUris = const [];
       _host._candidateIndex = 0;
+      _host._switchingHost = false;
+      _host._lastErrorDetail = null;
       _thumbnailCues = const [];
       _thumbnailError = null;
       _host._recovery = null;
@@ -866,6 +896,21 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     _host._watchStall(generation);
     _scheduleAutoHide();
   }, 'Could not replay this stream.');
+
+  Future<void> _jumpToLive() => _command((adapter) async {
+    final generation = _loadGeneration;
+    if (!isLiveStream || _duration <= Duration.zero) return;
+    await adapter.seek(_duration);
+    if (!_current(generation, adapter)) return;
+    await adapter.play();
+    if (!_current(generation, adapter)) return;
+    _update(() {
+      _position = _duration;
+      _wantPlaying = true;
+    });
+    _host._watchStall(generation);
+    _scheduleAutoHide();
+  }, 'Could not jump to live.');
 
   Future<void> _toggleMute() async {
     _interact();

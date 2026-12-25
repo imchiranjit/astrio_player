@@ -27,6 +27,9 @@ class TrackController {
   VoidCallback? _cancelReadyWait;
   final Map<String, String> _externalSubtitleIds = {};
   final Map<String, String> _externalSubtitleData = {};
+  bool _subtitleLoading = false;
+  Timer? _liveSubtitleTimer;
+  int _liveSubtitleGeneration = 0;
   Tracks _tracks = const Tracks();
   Track _selectedTrack = const Track();
   List<HlsVariant> _hlsVariants = const [];
@@ -94,7 +97,19 @@ class TrackController {
       : _availableSubtitleTracks.isNotEmpty ||
             _hlsSubtitleRenditions.any((rendition) => rendition.uri != null);
   bool get captionsEnabled => !_isSubtitleOptionSelected(SubtitleTrack.no());
+  bool get subtitleLoading => _subtitleLoading;
   ui.Image? get switchFrame => _switchFrame;
+
+  void _cancelLiveSubtitles() {
+    _liveSubtitleGeneration++;
+    _liveSubtitleTimer?.cancel();
+    _liveSubtitleTimer = null;
+  }
+
+  void _setSubtitleLoading(bool loading) {
+    if (_subtitleLoading == loading) return;
+    _session._update(() => _subtitleLoading = loading);
+  }
 
   Future<void> openQualityPicker() async {
     if (_qualityPickerOpen) return;
@@ -111,6 +126,8 @@ class TrackController {
     _adaptationTimer?.cancel();
     _adaptationTimer = null;
     _cancelSegmentSwitch?.call();
+    _cancelLiveSubtitles();
+    _subtitleLoading = false;
     _segmentTimelines.clear();
     _adaptiveVariant = null;
     _clearQualityTransition();
@@ -1411,7 +1428,9 @@ class TrackController {
     SubtitleTrack track,
   ) async {
     final isVideoPlayer = adapter.kind == PlaybackBackendKind.videoPlayer;
+    _cancelLiveSubtitles();
     if (!track.uri) {
+      _setSubtitleLoading(false);
       await adapter.setSubtitleTrack(track);
       return;
     }
@@ -1436,32 +1455,109 @@ class TrackController {
         isVideoPlayer ||
         source.headersFor(uri).isNotEmpty ||
         (activeUri != null && source.headersFor(activeUri).isNotEmpty)) {
+      final usePlaylistLoader = isVideoPlayer || kIsWeb;
       String content;
-      if (isVideoPlayer && _externalSubtitleData.containsKey(track.id)) {
+      if (usePlaylistLoader && _externalSubtitleData.containsKey(track.id)) {
         content = _externalSubtitleData[track.id]!;
       } else {
-        final response = await ScopedHttp(source.headersFor).text(uri);
-        final rawBody = response.body.replaceFirst('\uFEFF', '').trimLeft();
-        if (isVideoPlayer && rawBody.startsWith('#EXTM3U')) {
-          final assembled = await loadHlsVodWebVttSubtitle(
-            rawBody,
-            response.uri,
-            source.headersFor,
-            isCurrent: () => _session._current(generation, adapter),
-          );
-          if (assembled == null || !_session._current(generation, adapter)) {
-            return;
+        _setSubtitleLoading(true);
+        try {
+          final response = await ScopedHttp(source.headersFor).text(uri);
+          final rawBody = response.body.replaceFirst('\uFEFF', '').trimLeft();
+          if (usePlaylistLoader && rawBody.startsWith('#EXTM3U')) {
+            final timeline = classifyHlsTimeline(rawBody);
+            if (timeline == HlsTimeline.live) {
+              final liveGen = _liveSubtitleGeneration;
+              final loader = HlsLiveWebVttLoader(source.headersFor);
+              bool stillActive() =>
+                  _session._current(generation, adapter) &&
+                  liveGen == _liveSubtitleGeneration;
+              final initial = await loader.ingestPlaylist(
+                rawBody,
+                response.uri,
+                isCurrent: stillActive,
+              );
+              if (!stillActive()) return;
+              if (initial != null) {
+                final sub = SubtitleTrack.data(
+                  initial,
+                  title: track.title,
+                  language: track.language,
+                );
+                await adapter.setSubtitleTrack(sub);
+                if (stillActive()) _externalSubtitleIds[track.id] = sub.id;
+              }
+              final interval = parseHlsSubtitleTargetDuration(rawBody);
+              _liveSubtitleTimer = Timer.periodic(interval, (_) async {
+                if (!stillActive()) {
+                  _cancelLiveSubtitles();
+                  return;
+                }
+                try {
+                  final nextPlaylist = await ScopedHttp(
+                    source.headersFor,
+                  ).text(uri);
+                  if (!stillActive()) return;
+                  final updated = await loader.ingestPlaylist(
+                    nextPlaylist.body,
+                    nextPlaylist.uri,
+                    isCurrent: stillActive,
+                  );
+                  if (updated != null && stillActive()) {
+                    final sub = SubtitleTrack.data(
+                      updated,
+                      title: track.title,
+                      language: track.language,
+                    );
+                    await adapter.setSubtitleTrack(sub);
+                    if (stillActive()) _externalSubtitleIds[track.id] = sub.id;
+                  }
+                } on Object {
+                  // Continue polling live subtitle playlists after transient errors.
+                }
+              });
+              return;
+            }
+
+            final subGen = _liveSubtitleGeneration;
+            bool stillActive() =>
+                _session._current(generation, adapter) &&
+                subGen == _liveSubtitleGeneration;
+            final assembled = await loadHlsVodWebVttSubtitle(
+              rawBody,
+              response.uri,
+              source.headersFor,
+              priorityPosition: _session._position,
+              isCurrent: stillActive,
+              onProgress: (partialVtt) {
+                if (!stillActive()) return;
+                final partial = SubtitleTrack.data(
+                  partialVtt,
+                  title: track.title,
+                  language: track.language,
+                );
+                _externalSubtitleIds[track.id] = partial.id;
+                unawaited(
+                  adapter.setSubtitleTrack(partial).catchError((Object _) {}),
+                );
+              },
+            );
+            if (assembled == null || !stillActive()) return;
+            content = assembled;
+            _externalSubtitleData[track.id] = content;
+          } else if (rawBody.startsWith('#EXTM3U') ||
+              (kIsWeb && !rawBody.startsWith('WEBVTT'))) {
+            throw UnsupportedError(
+              'This subtitle requires a standalone text rendition',
+            );
+          } else {
+            content = rawBody;
+            if (usePlaylistLoader) _externalSubtitleData[track.id] = content;
           }
-          content = assembled;
-          _externalSubtitleData[track.id] = content;
-        } else if (rawBody.startsWith('#EXTM3U') ||
-            (kIsWeb && !rawBody.startsWith('WEBVTT'))) {
-          throw UnsupportedError(
-            'This subtitle requires a standalone text rendition',
-          );
-        } else {
-          content = rawBody;
-          if (isVideoPlayer) _externalSubtitleData[track.id] = content;
+        } finally {
+          if (_session._current(generation, adapter)) {
+            _setSubtitleLoading(false);
+          }
         }
       }
       subtitle = SubtitleTrack.data(
@@ -1500,26 +1596,57 @@ class TrackController {
     _externalSubtitleIds[track.id] = id;
   }
 
-  Future<void> _selectSubtitle(SubtitleTrack track) =>
-      _session._command((adapter) async {
-        final generation = _session._loadGeneration;
-        if (track.id == _selectedTrack.subtitle.id ||
-            (track.id != 'no' && _isSubtitleOptionSelected(track))) {
-          return;
+  Future<void> _selectSubtitle(SubtitleTrack track) async {
+    final adapter = _session._adapter;
+    final generation = _session._loadGeneration;
+    if (adapter == null || _switchingQuality || _session._loading) return;
+    if (track.id == _selectedTrack.subtitle.id ||
+        (track.id != 'no' && _isSubtitleOptionSelected(track))) {
+      return;
+    }
+    final isVideoPlayer = adapter.kind == PlaybackBackendKind.videoPlayer;
+    final available = isVideoPlayer
+        ? buildSubtitleOptions(
+            detectedTracks: const [],
+            hlsRenditions: _hlsSubtitleRenditions,
+          )
+        : _subtitleOptions;
+    if (!available.any((t) => t.id == track.id)) {
+      _session._notice('Could not select that subtitle track.');
+      return;
+    }
+
+    // Fetch segmented/remote subtitles outside the playback command queue so
+    // play, pause, and seek stay instant while segments download.
+    if (track.uri && (isVideoPlayer || kIsWeb)) {
+      unawaited(() async {
+        try {
+          await _applySubtitle(adapter, track);
+          if (_session._current(generation, adapter) && track.id != 'no') {
+            _preferredCaption = track;
+          }
+        } on UnsupportedError catch (error) {
+          if (_session._current(generation, adapter)) {
+            _session._notice(
+              error.message ?? 'Could not select that subtitle track.',
+            );
+          }
+        } on Object {
+          if (_session._current(generation, adapter)) {
+            _session._notice('Could not select that subtitle track.');
+          }
         }
-        final available = _isVideoPlayer
-            ? buildSubtitleOptions(
-                detectedTracks: const [],
-                hlsRenditions: _hlsSubtitleRenditions,
-              )
-            : _subtitleOptions;
-        if (!available.any((t) => t.id == track.id)) {
-          throw StateError('Subtitle track no longer available');
-        }
-        await _applySubtitle(adapter, track);
-        if (!_session._current(generation, adapter)) return;
-        if (track.id != 'no') _preferredCaption = track;
-      }, 'Could not select that subtitle track.');
+      }());
+      return;
+    }
+
+    await _session._command((active) async {
+      final activeGen = _session._loadGeneration;
+      await _applySubtitle(active, track);
+      if (!_session._current(activeGen, active)) return;
+      if (track.id != 'no') _preferredCaption = track;
+    }, 'Could not select that subtitle track.');
+  }
 
   String _audioLabel(AudioTrack track) {
     if (track.id == 'auto') {

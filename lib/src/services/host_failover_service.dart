@@ -10,6 +10,39 @@ const _stallTimeout = Duration(seconds: 20);
 const _playbackUnavailableMessage =
     'Playback failed. Try again or choose a different source.';
 
+/// Maps raw engine/network error text to a concise, user-friendly explanation.
+String classifyPlaybackError(String? raw) {
+  final text = raw?.trim().toLowerCase() ?? '';
+  if (text.isEmpty) return _playbackUnavailableMessage;
+  if (RegExp(r'\b(401|403)\b').hasMatch(text) ||
+      text.contains('unauthorized') ||
+      text.contains('forbidden')) {
+    return 'Access was denied or expired. Refresh the stream and try again.';
+  }
+  if (RegExp(r'\b(404|410)\b').hasMatch(text) || text.contains('not found')) {
+    return 'This stream could not be found on the server.';
+  }
+  if (text.contains('socket') ||
+      text.contains('timeout') ||
+      text.contains('timed out') ||
+      text.contains('connection') ||
+      text.contains('network') ||
+      text.contains('host lookup') ||
+      text.contains('unreachable') ||
+      text.contains('offline') ||
+      text.contains('dns')) {
+    return 'Network connection failed. Check your connection and try again.';
+  }
+  if (text.contains('codec') ||
+      text.contains('decoder') ||
+      text.contains('unsupported') ||
+      text.contains('unrecognized') ||
+      text.contains('format')) {
+    return 'This video format or codec is not supported on this device.';
+  }
+  return _playbackUnavailableMessage;
+}
+
 /// Owns candidate hosts, startup watchdog and playback stall recovery.
 class HostFailoverService {
   HostFailoverService(this._session);
@@ -22,6 +55,8 @@ class HostFailoverService {
   bool _startupReady = false;
   bool _startupMediaDiscovered = false;
   bool _errorSinceProgress = false;
+  bool _switchingHost = false;
+  String? _lastErrorDetail;
   _PlaybackSnapshot? _recovery;
 
   void _startHostTimeout(int generation) {
@@ -76,12 +111,20 @@ class HostFailoverService {
     _ready(generation);
     _recovery = null;
     _errorSinceProgress = false;
+    _lastErrorDetail = null;
+    if (_switchingHost) {
+      _switchingHost = false;
+      _session._update(() {});
+    }
     _cancelStall();
     _watchStall(generation);
   }
 
-  void _playbackError(int generation) {
+  void _playbackError(int generation, [String? detail]) {
     if (_session._track._switchingQuality) return;
+    if (detail != null && detail.trim().isNotEmpty) {
+      _lastErrorDetail = detail;
+    }
     _errorSinceProgress = true;
     _watchStall(generation);
   }
@@ -104,6 +147,7 @@ class HostFailoverService {
     if (!_session._current(generation) ||
         !_startupReady ||
         !_session._wantPlaying ||
+        _session._appBackgrounded ||
         (_session._adapter?.completed == true && !_errorSinceProgress) ||
         _session._track._switchingQuality) {
       return;
@@ -112,6 +156,7 @@ class HostFailoverService {
       _stallTimer = null;
       if (_session._current(generation) &&
           _session._wantPlaying &&
+          !_session._appBackgrounded &&
           (_session._adapter?.completed != true || _errorSinceProgress) &&
           !_session._track._switchingQuality) {
         _handleFailure(
@@ -125,9 +170,13 @@ class HostFailoverService {
   void _handleFailure(
     int generation, {
     String reason = 'Media operation failed',
+    String? errorDetail,
   }) {
     if (!_session._current(generation) || _session._track._switchingQuality) {
       return;
+    }
+    if (errorDetail != null && errorDetail.trim().isNotEmpty) {
+      _lastErrorDetail = errorDetail;
     }
     debugPrint(
       '[Player] Source ${_candidateIndex + 1}/${_candidateUris.length}: $reason',
@@ -135,12 +184,14 @@ class HostFailoverService {
     if (_tryNextHost(generation)) return;
     ++_session._loadGeneration;
     _session._invalidateOperations();
+    _switchingHost = false;
+    final message = classifyPlaybackError(_lastErrorDetail ?? reason);
     _session._update(() {
       _session._loading = false;
       _session._playing = false;
       _session._buffering = false;
       _session._hudVisible = true;
-      _session._error = _playbackUnavailableMessage;
+      _session._error = message;
     });
   }
 
@@ -151,6 +202,7 @@ class HostFailoverService {
     }
     final resume = _startupReady ? _session._snapshot() : _recovery;
     _candidateIndex++;
+    _switchingHost = true;
     debugPrint(
       '[Player] Trying source ${_candidateIndex + 1}/${_candidateUris.length}',
     );
