@@ -11,26 +11,52 @@ class PlayerStatePanel extends StatelessWidget {
     this.message,
     this.action,
     this.onAction,
+    this.secondaryAction,
+    this.onSecondaryAction,
   });
   final IconData? icon;
   final String title;
   final bool compact;
-  final String? message, action;
-  final VoidCallback? onAction;
+  final String? message, action, secondaryAction;
+  final VoidCallback? onAction, onSecondaryAction;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final actionButton = onAction == null || action == null
+    final primaryButton = onAction == null || action == null
+        ? null
+        : FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: playerAccent(context),
+              foregroundColor: playerAccentScheme(context).onPrimary,
+            ),
+            onPressed: onAction,
+            child: Text(action!),
+          );
+    final secondaryButton = onSecondaryAction == null || secondaryAction == null
+        ? null
+        : OutlinedButton(
+            style: playerFocusRingStyle(
+              foregroundColor: Colors.white,
+              shape: const StadiumBorder(),
+            ).copyWith(
+              side: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.focused)
+                    ? const BorderSide(color: Colors.white, width: 2)
+                    : const BorderSide(color: Color(0x55ffffff)),
+              ),
+            ),
+            onPressed: onSecondaryAction,
+            child: Text(secondaryAction!),
+          );
+    final actionRow = primaryButton == null && secondaryButton == null
         ? null
         : Padding(
             padding: const EdgeInsets.only(top: 12),
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: playerAccent(context),
-                foregroundColor: playerAccentScheme(context).onPrimary,
-              ),
-              onPressed: onAction,
-              child: Text(action!),
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 12,
+              runSpacing: 8,
+              children: [?secondaryButton, ?primaryButton],
             ),
           );
     return Center(
@@ -79,7 +105,7 @@ class PlayerStatePanel extends StatelessWidget {
                           ?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
-              if (compact) ?actionButton,
+              if (compact) ?actionRow,
               if (message != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
@@ -91,7 +117,7 @@ class PlayerStatePanel extends StatelessWidget {
                     ),
                   ),
                 ),
-              if (!compact) ?actionButton,
+              if (!compact) ?actionRow,
             ],
           ),
         ),

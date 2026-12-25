@@ -14,6 +14,7 @@ class PlayerHud extends StatefulWidget {
     this.footerKey,
     this.onFooterSizeChanged,
     required this.hasActiveVideo,
+    this.hideHeader = false,
     required this.playing,
     required this.buffering,
     this.completed = false,
@@ -73,6 +74,7 @@ class PlayerHud extends StatefulWidget {
   final Key? footerKey;
   final VoidCallback? onFooterSizeChanged;
   final bool hasActiveVideo;
+  final bool hideHeader;
   final bool playing, buffering, completed;
   final bool muted;
   final double volume;
@@ -179,7 +181,8 @@ class _PlayerHudState extends State<PlayerHud> {
           onReplay: widget.onReplay,
         );
 
-        final showHeader = !widget.hasActiveVideo || height >= 154;
+        final showHeader =
+            !widget.hideHeader && (!widget.hasActiveVideo || height >= 154);
         final showTitleInHeader = !isDesktopWide || !widget.hasActiveVideo;
         final skipInMenu = !showSkip && widget.duration > Duration.zero;
         final showMute = width >= 152 && !isMobileLandscape;

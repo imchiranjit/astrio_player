@@ -798,17 +798,29 @@ void main() {
   testWidgets(
     'classifies terminal errors and pauses stall watchdog when backgrounded',
     (tester) async {
-      // 1) 403 unauthorized surfaces a specific message.
+      // 1) 403 unauthorized surfaces a specific message, hides header, and shows Go back left of Retry.
+      var wentBack = false;
       await tester.pumpWidget(
         MaterialApp(
           home: AstrioPlayer(
-            streamSource: StreamSource.fromUrl('https://primary.test/auth.m3u8'),
-            config: const AstrioPlayerConfig(allowFullscreen: false),
+            streamSource: StreamSource.fromUrl(
+              'https://primary.test/auth.m3u8',
+              title: 'Hidden error title',
+            ),
+            config: const AstrioPlayerConfig(
+              allowFullscreen: false,
+              showBackButton: true,
+            ),
+            onBack: () => wentBack = true,
             manifestFetcher: (_, _) async => null,
           ),
         ),
       );
       await tester.pump();
+      expect(find.text('Loading stream…'), findsOneWidget);
+      expect(find.text('Hidden error title'), findsNothing);
+      expect(find.byTooltip('Back'), findsNothing);
+      expect(find.widgetWithText(OutlinedButton, 'Go back'), findsOneWidget);
       fake.records.last.emitError('HTTP 403 Forbidden');
       await settleFrames(tester);
       expect(find.text('Playback unavailable'), findsOneWidget);
@@ -816,6 +828,15 @@ void main() {
         find.text('Access was denied or expired. Refresh the stream and try again.'),
         findsOneWidget,
       );
+      expect(find.text('Hidden error title'), findsNothing);
+      expect(find.byTooltip('Back'), findsNothing);
+      final goBack = find.widgetWithText(OutlinedButton, 'Go back');
+      final retry = find.widgetWithText(FilledButton, 'Retry');
+      expect(goBack, findsOneWidget);
+      expect(retry, findsOneWidget);
+      expect(tester.getRect(goBack).left, lessThan(tester.getRect(retry).left));
+      await tester.tap(goBack);
+      expect(wentBack, isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
       await settleFrames(tester);
 

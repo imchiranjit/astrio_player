@@ -377,6 +377,10 @@ class _PlayerScreenState extends State<AstrioPlayer>
                               ? null
                               : _buildInactivePanel(context),
                           hasActiveVideo: hasActiveVideo,
+                          hideHeader:
+                              !hasActiveVideo &&
+                              (_controller.error != null ||
+                                  _controller.loading),
                           playing: _controller.playing,
                           buffering: buffering && !qualitySwitchBuffering,
                           completed: _controller.completed,
@@ -570,6 +574,9 @@ class _PlayerScreenState extends State<AstrioPlayer>
     final error = _controller.error;
     final canEditUrl = widget.config.showUrlSettings;
     final canRetry = error != null && _controller.canRetry;
+    final showGoBack =
+        (loading || error != null) &&
+        (widget.config.showBackButton || widget.onBack != null);
     return LayoutBuilder(
       builder: (context, constraints) => Center(
         child: SingleChildScrollView(
@@ -588,6 +595,8 @@ class _PlayerScreenState extends State<AstrioPlayer>
             message:
                 error ??
                 (loading ? null : 'Open an HLS stream to start watching.'),
+            secondaryAction: showGoBack ? 'Go back' : null,
+            onSecondaryAction: showGoBack ? _controller.back : null,
             action: loading
                 ? null
                 : canRetry
