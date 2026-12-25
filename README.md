@@ -172,7 +172,7 @@ headers and hosts collections as immutable; do not mutate them in place.
 | restoreOrientations | [] | Orientation policy to restore |
 | restoreSystemUiMode | edgeToEdge | System UI mode to restore |
 | enableHardwareAcceleration | true | Prefer hardware renderer/decoder (`media_kit` only) |
-| hwdec | null | Override `media_kit` decoder; default Linux `vaapi-copy`, elsewhere `auto-safe` |
+| hwdec | null | Override `media_kit` decoder; default Linux `vaapi,vaapi-copy,auto-safe`, elsewhere `auto-safe` |
 | cacheSizeBytes | 134217728 | In-memory forward and backward packet cache limits in bytes per direction (desktop `media_kit`) |
 | enableAdaptiveBitrate | true | Astrio adaptive quality loop for native desktop `media_kit` Auto mode (mobile uses platform ABR) |
 | debugLogging | false | Enable detailed player diagnostics |
@@ -211,7 +211,7 @@ The package does not contain your catalog backend or old /home route.
 |---|---|---|
 | Android (native) | `video_player` (`video_player_android` / ExoPlayer) | Requires `INTERNET` permission (included in example). Uses `VideoFormat.hls` hint, origin-scoped HTTP headers, platform HLS ABR in Auto mode, ExoPlayer track overrides, and standalone or VOD HLS WebVTT captions. |
 | iOS (native) | `video_player` (`video_player_avfoundation` / AVPlayer) | HTTPS recommended. Uses origin-scoped HTTP headers, platform HLS ABR in Auto mode, `preferredPeakBitRate` quality selection on iOS 15+, concrete audio tracks, and standalone or VOD HLS WebVTT captions. |
-| Linux | `media_kit` (libmpv) | Install `sudo apt install libmpv-dev mpv` if absent. Default `hwdec` is `vaapi-copy`. |
+| Linux | `media_kit` (libmpv) | Install `sudo apt install libmpv-dev mpv` if absent. Default `hwdec` is `vaapi,vaapi-copy,auto-safe`. |
 | macOS | `media_kit` (libmpv) | Enable `com.apple.security.network.client` in DebugProfile and Release entitlements (included in example). HTTPS recommended. |
 | Windows | `media_kit` (libmpv) | Uses standard Flutter runner and `media_kit_libs_video`. |
 | Web (including mobile browsers) | `media_kit` (web) | Explicit `!kIsWeb` routing keeps mobile browsers on the existing web playback path. |

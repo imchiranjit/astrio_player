@@ -85,7 +85,7 @@ The default surface renders `VideoPlayer` beneath a `FittedBox` on native Androi
 | `restoreOrientations` | `List<DeviceOrientation>` | `[]` | Host orientation policy restored after a player-initiated mobile orientation change. |
 | `restoreSystemUiMode` | `SystemUiMode` | `edgeToEdge` | System UI mode supplied when restoring fullscreen and mobile orientation. |
 | `enableHardwareAcceleration` | `bool` | `true` | Enables the default video controller's acceleration preference. When disabled, decoder selection is forced to `no`. |
-| `hwdec` | `String?` | `null` | Overrides the default decoder preference when acceleration is enabled. Defaults to `vaapi-copy` on Linux and `auto-safe` elsewhere. |
+| `hwdec` | `String?` | `null` | Overrides the default decoder preference when acceleration is enabled. Defaults to `vaapi,vaapi-copy,auto-safe` on Linux and `auto-safe` elsewhere. |
 | `cacheSizeBytes` | `int` | `128 * 1024 * 1024` | Positive native packet-cache limit in bytes per direction. |
 | `enableAdaptiveBitrate` | `bool` | `true` | Enables the package's native Auto bitrate logic. Engine-level automatic selection remains available. |
 | `debugLogging` | `bool` | `false` | Default player uses MPV info logs and forwards the log stream when enabled. The default engine log level otherwise uses warning. |
@@ -198,7 +198,7 @@ Native mobile startup fullscreen requests both landscape orientations and `immer
 
 1. **Accept the source.** The controller clears preview state, validates the URI and prepares an ordered candidate list. Thumbnail discovery can run independently.
 2. **Create the session.** It retires the old player, increments the load generation, resets the current media state and starts the candidate's startup watchdog. It starts manifest discovery, creates a player and video controller, subscribes to engine streams, and applies engine settings.
-3. **Open media.** For native Auto on fresh VOD, it may wait briefly for startup bitrate selection. A normal open requests playback. A recovery open starts paused while it rediscovers tracks and restores playback state.
+3. **Open media.** Playback opens immediately in parallel with HLS manifest discovery so startup is not delayed by variant probing. A normal open requests playback. A recovery open starts paused while it rediscovers tracks and restores playback state.
 4. **Reveal video.** The surface can mount during loading so the engine can render. The startup overlay clears after open completes and the first rendered frame is observed. A custom surface can qualify via positive playback position. Duration or video-track discovery alone extends the applicable startup budget but does not clear the overlay.
 5. **Observe playback.** Playing, buffering, buffered position, position, duration, rate, track lists, selected tracks, errors and completion feed the UI or watchdog. Ordinary buffering can appear in the play control while the HUD is visible, or as a central indicator when the HUD is hidden or locked.
 6. **Retire the session.** Replacement, disposal, clearing the URL or terminal failure invalidates the old generation. The controller cancels player subscriptions and timers, clears transient seek and quality state, then retires the engine after its outstanding commands finish.
@@ -214,7 +214,7 @@ Engine mutations are queued per session. A replacement receives a new queue imme
 | First frame after discovery | On an ordinary load with an active timer, the first positive duration or concrete video-track discovery starts a one-time 30-second grace period. A recovery open keeps its existing startup watchdog. |
 | Playback stops progressing | After readiness, 20 seconds without qualifying progress while playback is intended can trigger recovery. An engine error marks the session for stall handling. |
 | Normal pause or completion | An intentional pause cancels waiting timers. Clean completion cancels the stall watchdog. Completion following an error since the last progress can still be treated as a stall. |
-| Open throws or deadline expires | The next configured candidate is attempted in order while showing a subtle `Switching to backup server…` pill. Exhaustion displays **Playback unavailable** with a classified reason (auth/401-403, not found/404, network/timeout, unsupported format/codec, or generic fallback) and a **Retry** action when a candidate list exists. |
+| Open throws or deadline expires | The next configured candidate is attempted in order while showing a subtle `Switching to backup server…` pill. Exhaustion displays **Playback unavailable** with a classified reason (auth/401-403, not found/404, network/timeout, unsupported format/codec, or generic fallback) and a **Retry** action when a candidate list exists. During both **Loading stream…** and **Playback unavailable**, the top header bar is hidden and a **Go back** button is shown in the state panel when a back action is enabled. |
 | App backgrounded | `WidgetsBindingObserver` pauses the stall watchdog and auto-hide timer while backgrounded/inactive and re-arms them on resume so backgrounding never triggers false failover. |
 | Behind live edge | When a live stream exposes a positive DVR duration and position lags by more than 15 s, the `Live` badge dims and becomes tappable to jump straight back to the live edge. |
 | Retry | Starts again at the primary URL as a fresh open. Invalid source URLs have no candidate list and use **Change URL** only if the editor is enabled. |
@@ -241,7 +241,7 @@ A manual switch or emergency adaptive reopen snapshots playback and can retain t
 
 ### Native Auto startup
 
-This path requires a native media_kit player, enabled adaptation, a fresh open, and a recognized VOD ladder. The ladder uses distinct positive bitrates within the signed 32-bit range. When two or more variants exist, the controller compares the two lowest media playlists. It starts at the lowest rendition if those timelines support an aligned switch and their codec families match when both are declared. Otherwise it prefers the middle ladder entry at index `length ~/ 2`. Startup gives the metadata decision two seconds. If it times out after VOD is identified, it can use the middle entry already known. When it cannot establish a starting preference, mpv chooses the initial tracks.
+On native desktop `media_kit`, fresh opens start immediately while manifest discovery runs in parallel so `mpv` begins fetching segments right away. Native desktop configures `stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5` and `network-timeout=15` to recover from transient CDN drops and bound hung sockets, and warns instead of aborting if a `libmpv` build does not confirm `cache-on-disk=no`. Once playback is ready on a recognized VOD ladder, Auto adaptation adjusts quality during playback.
 
 ### Native Auto during playback
 
@@ -318,7 +318,7 @@ Astrio selects its internal `PlaybackAdapter` with an explicit web check (`!kIsW
 | --- | --- | --- |
 | Android (native) | `video_player` (`video_player_android` / ExoPlayer) | Uses `VideoFormat.hls` hint, origin-scoped HTTP headers, platform HLS ABR in Auto mode, ExoPlayer video/audio track selection, and standalone or VOD HLS WebVTT/SRT closed captions. Host must declare `android.permission.INTERNET`. Supports opt-in mobile orientation and immersive fullscreen. |
 | iOS (native) | `video_player` (`video_player_avfoundation` / AVPlayer) | Uses origin-scoped HTTP headers, platform HLS ABR in Auto mode, AVFoundation `preferredPeakBitRate` quality selection on iOS 15+ (empty variant list on iOS 13–14), concrete audio track selection, and standalone or VOD HLS WebVTT/SRT closed captions. Use HTTPS with the host's app transport policy. Mobile orientation and immersive fullscreen are optional. |
-| Linux | `media_kit` (libmpv) | Expects system libmpv. Default hardware decoder preference is `vaapi-copy`. Retains native cache settings, adaptive quality switching, track selection, and recovery. |
+| Linux | `media_kit` (libmpv) | Expects system libmpv. Default hardware decoder preference is `vaapi,vaapi-copy,auto-safe`. Retains native cache settings, HTTP reconnect/timeout options, adaptive quality switching, track selection, and recovery. |
 | macOS | `media_kit` (libmpv) | For sandboxed hosts, include `com.apple.security.network.client`. Use HTTPS with the host's transport policy. Retains native cache settings, adaptive quality switching, track selection, and recovery. |
 | Windows | `media_kit` (libmpv) | Uses the host's native Flutter runner and dependencies supplied through `media_kit_libs_video`. Retains native cache settings, adaptive quality switching, track selection, and recovery. |
 | Web (including mobile browsers) | `media_kit` (web) | Explicit `kIsWeb` routing keeps browser playback on the existing web path. Browser HLS, codec, autoplay, CORS, and header rules apply. |

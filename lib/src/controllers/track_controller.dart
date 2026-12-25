@@ -253,31 +253,6 @@ class TrackController {
     };
   }
 
-  HlsVariant? get _fallbackStartupRendition {
-    final ladder = _adaptiveVariants.values.toList();
-    return ladder.length < 2 ? null : ladder[ladder.length ~/ 2];
-  }
-
-  Future<HlsVariant?> _startupRendition() async {
-    final ladder = _adaptiveVariants.values.toList();
-    if (ladder.length < 2) return null;
-    final first = ladder[0];
-    final second = ladder[1];
-    final timelines = await Future.wait([
-      _segmentTimeline(first.uri),
-      _segmentTimeline(second.uri),
-    ]);
-    if (canStartAtLowestHlsVariant(
-      timelines[0],
-      timelines[1],
-      first.codecs,
-      second.codecs,
-    )) {
-      return first;
-    }
-    return ladder[ladder.length ~/ 2];
-  }
-
   void _startAdaptation(int generation) {
     final adapter = _session._adapter;
     final player = _session._mediaKitPlayer;
@@ -759,58 +734,37 @@ class TrackController {
             !_session._host._startupMediaDiscovered)) {
       return;
     }
-    await _session._enqueue(() async {
+    // Run read-only track probes off the command queue so play/pause/seek
+    // never stall behind native property lookups.
+    if (!_session._current(generation, adapter) ||
+        lookupGeneration != _autoTrackLookupGeneration) {
+      return;
+    }
+    try {
+      final ids = await Future.wait([
+        readNativePlayerProperty(player, 'current-tracks/video/id'),
+        readNativePlayerProperty(player, 'current-tracks/audio/id'),
+        readNativePlayerProperty(player, 'current-tracks/sub/id'),
+      ]);
       if (!_session._current(generation, adapter) ||
           lookupGeneration != _autoTrackLookupGeneration) {
         return;
       }
-      try {
-        final videoId = await readNativePlayerProperty(
-          player,
-          'current-tracks/video/id',
-        );
-        if (!_session.mounted ||
-            generation != _session._loadGeneration ||
-            lookupGeneration != _autoTrackLookupGeneration ||
-            !identical(adapter, _session._adapter)) {
-          return;
-        }
-        final audioId = await readNativePlayerProperty(
-          player,
-          'current-tracks/audio/id',
-        );
-        if (!_session.mounted ||
-            generation != _session._loadGeneration ||
-            lookupGeneration != _autoTrackLookupGeneration ||
-            !identical(adapter, _session._adapter)) {
-          return;
-        }
-        final subtitleId = await readNativePlayerProperty(
-          player,
-          'current-tracks/sub/id',
-        );
-        if (!_session.mounted ||
-            generation != _session._loadGeneration ||
-            lookupGeneration != _autoTrackLookupGeneration ||
-            !identical(adapter, _session._adapter)) {
-          return;
-        }
-        final nextVideoId = videoId.trim();
-        final nextAudioId = audioId.trim();
-        final nextSubtitleId = subtitleId.trim();
-        if (_autoVideoTrackId != nextVideoId ||
-            _autoAudioTrackId != nextAudioId ||
-            _autoSubtitleTrackId != nextSubtitleId) {
-          _session._update(() {
-            _autoVideoTrackId = nextVideoId;
-            _autoAudioTrackId = nextAudioId;
-            _autoSubtitleTrackId = nextSubtitleId;
-          });
-        }
-      } on Object {
-        // A stale lookup may complete after the underlying player is disposed.
+      final nextVideoId = ids[0].trim();
+      final nextAudioId = ids[1].trim();
+      final nextSubtitleId = ids[2].trim();
+      if (_autoVideoTrackId != nextVideoId ||
+          _autoAudioTrackId != nextAudioId ||
+          _autoSubtitleTrackId != nextSubtitleId) {
+        _session._update(() {
+          _autoVideoTrackId = nextVideoId;
+          _autoAudioTrackId = nextAudioId;
+          _autoSubtitleTrackId = nextSubtitleId;
+        });
       }
-    });
+    } on Object {
+      // A stale lookup may complete after the underlying player is disposed.
+    }
   }
 
   // A newly emitted list is authoritative, even if shorter than its predecessor.

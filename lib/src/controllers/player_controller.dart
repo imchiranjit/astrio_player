@@ -583,7 +583,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
                   ? 'no'
                   : widget.config.hwdec ??
                         (defaultTargetPlatform == TargetPlatform.linux
-                            ? 'vaapi-copy'
+                            ? 'vaapi,vaapi-copy,auto-safe'
                             : 'auto-safe'),
               enableHardwareAcceleration:
                   widget.config.enableHardwareAcceleration,
@@ -673,35 +673,11 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         if (!_current(generation, adapter)) return;
         await adapter.setVolume(_muted ? 0 : _volume);
         if (!_current(generation, adapter)) return;
-        HlsVariant? initialVariant = bitratePreference;
-        final chooseStartupBitrate =
-            initialVariant == null &&
-            widget.config.enableAdaptiveBitrate &&
-            adapter.supportsQualityAdaptation;
-        if (chooseStartupBitrate && resume == null && manifest != null) {
-          final preference = manifest.then((_) async {
-            if (!_current(generation, adapter) ||
-                _timeline != HlsTimeline.vod) {
-              return null;
-            }
-            return _track._startupRendition();
-          });
-          initialVariant = await preference.timeout(
-            const Duration(seconds: 2),
-            onTimeout: () =>
-                !_current(generation, adapter) || _timeline != HlsTimeline.vod
-                ? null
-                : _track._fallbackStartupRendition,
-          );
-          if (!_current(generation, adapter)) return;
-        }
+        final initialVariant = bitratePreference;
         if (adapter.isNativeMediaKit && initialVariant != null) {
           final nativePlayer = _mediaKitPlayer!;
           try {
             await _track._setBitrate(nativePlayer, initialVariant);
-            if (_current(generation, adapter) && bitratePreference == null) {
-              _track._adaptiveVariant = initialVariant;
-            }
           } on Object {
             if (_current(generation, adapter)) {
               _update(() => _track._selectedVariant = null);

@@ -37,17 +37,22 @@ Future<void> configureNativePlayer(
     );
     if (diskCache == 'no') {
       final limit = cacheSizeBytes.toString();
-      await setNativePlayerProperty(player, 'demuxer-max-bytes', limit);
-      await setNativePlayerProperty(player, 'demuxer-max-back-bytes', limit);
-      await setNativePlayerProperty(player, 'cache', 'yes');
+      await Future.wait([
+        setNativePlayerProperty(player, 'demuxer-max-bytes', limit),
+        setNativePlayerProperty(player, 'demuxer-max-back-bytes', limit),
+        setNativePlayerProperty(player, 'cache', 'yes'),
+      ]);
     } else {
       // If an embedded build does not accept cache-on-disk, disable caching
       // before opening media rather than leaving its file cache active.
       await setNativePlayerProperty(player, 'cache', 'no');
       if (await readNativePlayerProperty(player, 'options/cache') != 'no') {
-        throw StateError('Could not disable the native disk cache');
+        debugPrint(
+          '[Player] Warning: could not verify native disk cache is disabled',
+        );
+      } else {
+        debugPrint('[Player] Native packet cache disabled');
       }
-      debugPrint('[Player] Native packet cache disabled');
     }
   }
   // This screen receives HLS URLs only. Their extensions (and the
@@ -55,24 +60,29 @@ Future<void> configureNativePlayer(
   // Select the HLS demuxer explicitly instead of guessing from the URL.
   if (!kIsWeb) {
     try {
-      await setNativePlayerProperty(player, 'demuxer', 'lavf');
-      await setNativePlayerProperty(player, 'demuxer-lavf-format', 'hls');
-      await setNativePlayerProperty(
-        player,
-        'demuxer-lavf-allow-mimetype',
-        'no',
-      );
-
-      // Use payload-based segment detection, not extension matching.
-      // Restrict this remote HLS player to HTTP(S) and the protocols
-      // needed for transport and standard encrypted HLS segments.
-      // Retain FFmpeg's normal local-file extension restrictions.
-      await setNativePlayerProperty(
-        player,
-        'demuxer-lavf-o',
-        'extension_picky=0,'
-            'protocol_whitelist=[http,https,tcp,tls,crypto]',
-      );
+      await Future.wait([
+        setNativePlayerProperty(player, 'demuxer', 'lavf'),
+        setNativePlayerProperty(player, 'demuxer-lavf-format', 'hls'),
+        setNativePlayerProperty(player, 'demuxer-lavf-allow-mimetype', 'no'),
+        // Use payload-based segment detection, not extension matching.
+        // Restrict this remote HLS player to HTTP(S) and the protocols
+        // needed for transport and standard encrypted HLS segments.
+        // Retain FFmpeg's normal local-file extension restrictions.
+        setNativePlayerProperty(
+          player,
+          'demuxer-lavf-o',
+          'extension_picky=0,'
+              'protocol_whitelist=[http,https,tcp,tls,crypto]',
+        ),
+        // Recover from transient HTTP(S) drops instead of failing immediately,
+        // and bound dead-socket hangs so failover can trigger promptly.
+        setNativePlayerProperty(
+          player,
+          'stream-lavf-o',
+          'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
+        ),
+        setNativePlayerProperty(player, 'network-timeout', '15'),
+      ]);
 
       final options = await readNativePlayerProperty(player, 'demuxer-lavf-o');
       debugPrint('[Player] HLS demuxer options: $options');
