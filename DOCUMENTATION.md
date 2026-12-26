@@ -87,7 +87,7 @@ The default surface renders `VideoPlayer` beneath a `FittedBox` on native Androi
 | `enableHardwareAcceleration` | `bool` | `true` | Enables the default video controller's acceleration preference. When disabled, decoder selection is forced to `no`. |
 | `hwdec` | `String?` | `null` | Overrides the default decoder preference when acceleration is enabled. Defaults to `vaapi,vaapi-copy,auto-safe` on Linux and `auto-safe` elsewhere. |
 | `cacheSizeBytes` | `int` | `128 * 1024 * 1024` | Positive native packet-cache limit in bytes per direction. |
-| `enableAdaptiveBitrate` | `bool` | `true` | Enables the package's native Auto bitrate logic. Engine-level automatic selection remains available. |
+| `enableAdaptiveBitrate` | `bool` | `true` | Enables the package's native desktop Auto bitrate logic. When `false` on native desktop `media_kit`, sets `options/hls-bitrate=min`. |
 | `debugLogging` | `bool` | `false` | Default player uses MPV info logs and forwards the log stream when enabled. The default engine log level otherwise uses warning. |
 | `diskCache` | Deprecated `bool` argument and getter | `false` | Legacy compatibility. The argument has no effect and the getter always returns `false`. |
 

@@ -6,6 +6,13 @@ const _reopenReadyTimeout = Duration(seconds: 45);
 class _QualityChoice {
   const _QualityChoice(this.variant);
   final HlsVariant? variant;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _QualityChoice && other.variant?.uri == variant?.uri;
+
+  @override
+  int get hashCode => variant?.uri.hashCode ?? 0;
 }
 
 /// Owns track lists, semantic selection, quality switching and rollback.
@@ -120,6 +127,222 @@ class TrackController {
     } finally {
       _qualityPickerOpen = false;
     }
+  }
+
+  /// Pause adaptive switching while an inline Quality menu is open.
+  void setQualityPickerOpen(bool open) {
+    _qualityPickerOpen = open;
+    if (open) _cancelSegmentSwitch?.call();
+  }
+
+  Future<void> refreshTracksForMenu() async {
+    final adapter = _session._adapter;
+    final generation = _session._loadGeneration;
+    if (adapter == null || !_isVideoPlayer) return;
+    await adapter.refreshTracks();
+    if (_session._current(generation, adapter)) {
+      _session._update(() {});
+    }
+  }
+
+  void notifyUnavailable(String message) => _session._notice(message);
+
+  List<double> get speedMenuOptions => const [0.5, 1.0, 1.25, 1.5, 2.0];
+
+  ({
+    List<TrackMenuOption<Object?>> options,
+    String? unavailableMessage,
+    String? unavailableNotice,
+  })
+  get qualityMenuSnapshot {
+    if (_isVideoPlayer) {
+      final adapter = _session._adapter;
+      if (adapter == null || !adapter.supportsVideoTrackSelection) {
+        return (
+          options: const [],
+          unavailableMessage: 'Auto only on this device.',
+          unavailableNotice:
+              'Manual quality selection is unavailable on this device. Using automatic quality.',
+        );
+      }
+      final options = _videoOptions;
+      if (options.length <= 1) {
+        return (
+          options: const [],
+          unavailableMessage: 'Auto only for this stream.',
+          unavailableNotice:
+              'Manual quality selection is unavailable for this stream. Using automatic quality.',
+        );
+      }
+      return (
+        options: [
+          for (final t in options)
+            TrackMenuOption<Object?>(
+              value: t,
+              label: t.id == 'auto'
+                  ? 'Auto'
+                  : (adapter.usesBitratePreferenceQuality
+                        ? '${_videoTrackName(t)} (preferred)'
+                        : _videoTrackName(t)),
+              selected: t.id == _selectedTrack.video.id,
+            ),
+        ],
+        unavailableMessage: null,
+        unavailableNotice: null,
+      );
+    }
+
+    final nativeOptions = _videoOptions;
+    final useNative =
+        !kIsWeb &&
+        (_selectedVariant == null) &&
+        (nativeOptions.length > 2 || _hlsVariants.isEmpty);
+    if (useNative) {
+      if (nativeOptions.length <= 1) {
+        return (
+          options: const [],
+          unavailableMessage: 'No alternative qualities.',
+          unavailableNotice: 'No alternative video qualities are available.',
+        );
+      }
+      return (
+        options: [
+          for (final t in nativeOptions)
+            TrackMenuOption<Object?>(
+              value: t,
+              label: _videoLabel(t),
+              selected: t.id == _selectedTrack.video.id,
+            ),
+        ],
+        unavailableMessage: null,
+        unavailableNotice: null,
+      );
+    }
+    if (_hlsVariants.isEmpty) {
+      return (
+        options: const [],
+        unavailableMessage: 'No alternative qualities.',
+        unavailableNotice: 'No alternative video qualities are available.',
+      );
+    }
+    return (
+      options: [
+        TrackMenuOption<Object?>(
+          value: const _QualityChoice(null),
+          label: 'Auto',
+          selected: _selectedVariant == null,
+        ),
+        for (final variant in _hlsVariants)
+          TrackMenuOption<Object?>(
+            value: _QualityChoice(variant),
+            label: kIsWeb ? variant.label : '${variant.label} (preferred)',
+            selected: variant.uri == _selectedVariant?.uri,
+          ),
+      ],
+      unavailableMessage: null,
+      unavailableNotice: null,
+    );
+  }
+
+  ({
+    List<TrackMenuOption<Object?>> options,
+    String? unavailableMessage,
+    String? unavailableNotice,
+  })
+  get audioMenuSnapshot {
+    final adapter = _session._adapter;
+    final unavailable =
+        _isVideoPlayer &&
+            (adapter == null ||
+                !adapter.supportsAudioTrackSelection ||
+                _concreteAudioTracks.isEmpty);
+    if (unavailable) {
+      return (
+        options: const [],
+        unavailableMessage: 'Not available for this stream.',
+        unavailableNotice:
+            'Audio track selection is unavailable for this stream.',
+      );
+    }
+    final items = _isVideoPlayer
+        ? [
+            for (final track in _concreteAudioTracks)
+              TrackMenuOption<Object?>(
+                value: track,
+                label: _audioTrackName(track),
+                selected: track.id == _selectedTrack.audio.id,
+              ),
+          ]
+        : [
+            for (final track in _audioOptions)
+              TrackMenuOption<Object?>(
+                value: track,
+                label: _audioLabel(track),
+                selected: track.id == _selectedTrack.audio.id,
+              ),
+          ];
+    return (
+      options: items,
+      unavailableMessage: null,
+      unavailableNotice: null,
+    );
+  }
+
+  ({
+    List<TrackMenuOption<Object?>> options,
+    String? unavailableMessage,
+    String? unavailableNotice,
+  })
+  get subtitleMenuSnapshot {
+    if (_isVideoPlayer && !_hasMobileStandaloneSubtitles) {
+      return (
+        options: const [],
+        unavailableMessage: _hlsSubtitleRenditions.isNotEmpty
+            ? 'Embedded HLS subtitles unavailable on mobile.'
+            : 'Not available for this stream.',
+        unavailableNotice: _hlsSubtitleRenditions.isNotEmpty
+            ? 'Embedded HLS subtitle selection is unavailable on mobile playback.'
+            : 'Subtitles are unavailable for this stream on mobile playback.',
+      );
+    }
+    final subtitleSource = _isVideoPlayer
+        ? buildSubtitleOptions(
+            detectedTracks: const [],
+            hlsRenditions: _hlsSubtitleRenditions,
+          )
+        : _subtitleOptions;
+    return (
+      options: [
+        for (final track in subtitleSource)
+          TrackMenuOption<Object?>(
+            value: track,
+            label: _subtitleLabel(track),
+            selected: _isSubtitleOptionSelected(track),
+          ),
+      ],
+      unavailableMessage: null,
+      unavailableNotice: null,
+    );
+  }
+
+  Future<bool> selectQualityOption(Object? value) async {
+    if (value is _QualityChoice) {
+      return _switchHlsVariant(value.variant);
+    }
+    if (value is VideoTrack) {
+      return _selectVideoWithResult(value);
+    }
+    return false;
+  }
+
+  Future<bool> selectAudioOption(Object? value) async {
+    if (value is! AudioTrack) return false;
+    return _selectAudioWithResult(value);
+  }
+
+  Future<bool> selectSubtitleOption(Object? value) async {
+    if (value is! SubtitleTrack) return false;
+    return _selectSubtitleWithResult(value);
   }
 
   void _stopAdaptation() {
@@ -1100,7 +1323,9 @@ class TrackController {
         (bitrate == null || bitrate <= 0 || bitrate > 2147483647)) {
       throw StateError('Variant has no supported bandwidth');
     }
-    final value = bitrate?.toString() ?? 'max';
+    final value =
+        bitrate?.toString() ??
+        (_session.widget.config.enableAdaptiveBitrate ? 'max' : 'min');
     await setNativePlayerProperty(player, 'options/hls-bitrate', value);
     final actual = await readNativePlayerProperty(
       player,
@@ -1235,55 +1460,65 @@ class TrackController {
     return changed;
   }
 
-  Future<void> _selectVideo(VideoTrack track) => _session._command((
-    adapter,
-  ) async {
-    final generation = _session._loadGeneration;
-    if (!_videoOptions.any((t) => t.id == track.id)) {
-      throw StateError('Video track no longer available');
-    }
-    if (track.id == _selectedTrack.video.id && track.id != 'auto') return;
-    if (adapter.kind == PlaybackBackendKind.videoPlayer) {
-      if (adapter.usesBitratePreferenceQuality &&
-          track.id != 'auto' &&
-          (track.bitrate == null || track.bitrate! <= 0)) {
-        throw UnsupportedError(
-          'This quality cannot be selected because it has no bitrate metadata.',
+  Future<void> _selectVideo(VideoTrack track) async {
+    await _selectVideoWithResult(track);
+  }
+
+  Future<bool> _selectVideoWithResult(VideoTrack track) =>
+      _session._commandWithResult((adapter) async {
+        final generation = _session._loadGeneration;
+        if (!_videoOptions.any((t) => t.id == track.id)) {
+          throw StateError('Video track no longer available');
+        }
+        if (track.id == _selectedTrack.video.id && track.id != 'auto') {
+          return true;
+        }
+        if (adapter.kind == PlaybackBackendKind.videoPlayer) {
+          if (adapter.usesBitratePreferenceQuality &&
+              track.id != 'auto' &&
+              (track.bitrate == null || track.bitrate! <= 0)) {
+            throw UnsupportedError(
+              'This quality cannot be selected because it has no bitrate metadata.',
+            );
+          }
+          final changed = await adapter.selectVideoTrack(track);
+          if (!_session._current(generation, adapter)) return false;
+          if (!changed) {
+            _session._notice('Could not select that video quality.');
+            return false;
+          }
+          _session._update(() => _selectedVariant = null);
+          return true;
+        }
+        _switchingQuality = true;
+        var before = _session._snapshot();
+        final deadline = _startQualityDeadline(
+          adapter,
+          generation,
+          () => before,
         );
-      }
-      final changed = await adapter.selectVideoTrack(track);
-      if (!_session._current(generation, adapter)) return;
-      if (!changed) {
-        _session._notice('Could not select that video quality.');
-      } else {
-        _session._update(() => _selectedVariant = null);
-      }
-      return;
-    }
-    _switchingQuality = true;
-    var before = _session._snapshot();
-    final deadline = _startQualityDeadline(adapter, generation, () => before);
-    var changed = false;
-    _beginQualityTransition(immediate: true);
-    try {
-      await _holdSwitchFrame(adapter, generation);
-      if (!_session._current(generation, adapter)) return;
-      before = _session._snapshot();
-      await adapter.selectVideoTrack(track);
-      if (_session._current(generation, adapter)) {
-        changed = true;
-        _session._update(() => _selectedVariant = null);
-      }
-    } finally {
-      deadline.cancel();
-      _finishQualityTransition(
-        adapter,
-        generation,
-        before.position,
-        changedVideo: changed,
-      );
-    }
-  }, 'Could not select that video quality.');
+        var changed = false;
+        _beginQualityTransition(immediate: true);
+        try {
+          await _holdSwitchFrame(adapter, generation);
+          if (!_session._current(generation, adapter)) return false;
+          before = _session._snapshot();
+          await adapter.selectVideoTrack(track);
+          if (_session._current(generation, adapter)) {
+            changed = true;
+            _session._update(() => _selectedVariant = null);
+          }
+        } finally {
+          deadline.cancel();
+          _finishQualityTransition(
+            adapter,
+            generation,
+            before.position,
+            changedVideo: changed,
+          );
+        }
+        return changed;
+      }, 'Could not select that video quality.');
 
   Future<void> _openQualityPicker() async {
     if (_isVideoPlayer) {
@@ -1356,25 +1591,32 @@ class TrackController {
     );
   }
 
-  Future<void> _selectAudio(AudioTrack track) =>
-      _session._command((adapter) async {
+  Future<void> _selectAudio(AudioTrack track) async {
+    await _selectAudioWithResult(track);
+  }
+
+  Future<bool> _selectAudioWithResult(AudioTrack track) =>
+      _session._commandWithResult((adapter) async {
         final generation = _session._loadGeneration;
         if (adapter.kind == PlaybackBackendKind.videoPlayer) {
           if (!_concreteAudioTracks.any((t) => t.id == track.id)) {
             throw StateError('Audio track no longer available');
           }
-          if (track.id == _selectedTrack.audio.id) return;
+          if (track.id == _selectedTrack.audio.id) return true;
           final changed = await adapter.selectAudioTrack(track);
-          if (_session._current(generation, adapter) && !changed) {
+          if (!_session._current(generation, adapter)) return false;
+          if (!changed) {
             _session._notice('Could not select that audio track.');
+            return false;
           }
-          return;
+          return true;
         }
         if (!_audioOptions.any((t) => t.id == track.id)) {
           throw StateError('Audio track no longer available');
         }
-        if (track.id == _selectedTrack.audio.id) return;
+        if (track.id == _selectedTrack.audio.id) return true;
         await adapter.selectAudioTrack(track);
+        return true;
       }, 'Could not select that audio track.');
 
   Future<void> _applySubtitle(
@@ -1551,12 +1793,18 @@ class TrackController {
   }
 
   Future<void> _selectSubtitle(SubtitleTrack track) async {
+    await _selectSubtitleWithResult(track);
+  }
+
+  Future<bool> _selectSubtitleWithResult(SubtitleTrack track) async {
     final adapter = _session._adapter;
     final generation = _session._loadGeneration;
-    if (adapter == null || _switchingQuality || _session._loading) return;
+    if (adapter == null || _switchingQuality || _session._loading) {
+      return false;
+    }
     if (track.id == _selectedTrack.subtitle.id ||
         (track.id != 'no' && _isSubtitleOptionSelected(track))) {
-      return;
+      return true;
     }
     final isVideoPlayer = adapter.kind == PlaybackBackendKind.videoPlayer;
     final available = isVideoPlayer
@@ -1567,38 +1815,38 @@ class TrackController {
         : _subtitleOptions;
     if (!available.any((t) => t.id == track.id)) {
       _session._notice('Could not select that subtitle track.');
-      return;
+      return false;
     }
 
     // Fetch segmented/remote subtitles outside the playback command queue so
     // play, pause, and seek stay instant while segments download.
     if (track.uri && (isVideoPlayer || kIsWeb)) {
-      unawaited(() async {
-        try {
-          await _applySubtitle(adapter, track);
-          if (_session._current(generation, adapter) && track.id != 'no') {
-            _preferredCaption = track;
-          }
-        } on UnsupportedError catch (error) {
-          if (_session._current(generation, adapter)) {
-            _session._notice(
-              error.message ?? 'Could not select that subtitle track.',
-            );
-          }
-        } on Object {
-          if (_session._current(generation, adapter)) {
-            _session._notice('Could not select that subtitle track.');
-          }
+      try {
+        await _applySubtitle(adapter, track);
+        if (!_session._current(generation, adapter)) return false;
+        if (track.id != 'no') _preferredCaption = track;
+        return true;
+      } on UnsupportedError catch (error) {
+        if (_session._current(generation, adapter)) {
+          _session._notice(
+            error.message ?? 'Could not select that subtitle track.',
+          );
         }
-      }());
-      return;
+        return false;
+      } on Object {
+        if (_session._current(generation, adapter)) {
+          _session._notice('Could not select that subtitle track.');
+        }
+        return false;
+      }
     }
 
-    await _session._command((active) async {
+    return _session._commandWithResult((active) async {
       final activeGen = _session._loadGeneration;
       await _applySubtitle(active, track);
-      if (!_session._current(activeGen, active)) return;
+      if (!_session._current(activeGen, active)) return false;
       if (track.id != 'no') _preferredCaption = track;
+      return true;
     }, 'Could not select that subtitle track.');
   }
 

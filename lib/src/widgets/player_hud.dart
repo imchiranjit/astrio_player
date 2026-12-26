@@ -67,6 +67,12 @@ class PlayerHud extends StatefulWidget {
     required this.onHoverExit,
     required this.onSeekTo,
     required this.onOpenSpeed,
+    this.qualityButtonKey,
+    this.audioSubtitlesButtonKey,
+    this.speedButtonKey,
+    this.qualityFocusNode,
+    this.audioSubtitlesFocusNode,
+    this.speedFocusNode,
   });
 
   final String title, subtitle;
@@ -120,6 +126,12 @@ class PlayerHud extends StatefulWidget {
   final VoidCallback onHoverExit;
   final ValueChanged<Duration> onSeekTo;
   final VoidCallback onOpenSpeed;
+  final Key? qualityButtonKey;
+  final Key? audioSubtitlesButtonKey;
+  final Key? speedButtonKey;
+  final FocusNode? qualityFocusNode;
+  final FocusNode? audioSubtitlesFocusNode;
+  final FocusNode? speedFocusNode;
 
   @override
   State<PlayerHud> createState() => _PlayerHudState();
@@ -144,14 +156,16 @@ class _PlayerHudState extends State<PlayerHud> {
         final height = (fullHeight - insets.vertical).clamp(0.0, fullHeight);
         final short = height < 220;
         final largeText = MediaQuery.textScalerOf(context).scale(12) > 17;
-        final isDesktopWide = !widget.isMobile && width >= 900;
+        final isDesktop = !widget.isMobile;
         final isMobileLandscape =
             widget.isMobile &&
             width > height &&
             width >= 600 &&
             height >= (largeText ? 258 : 220);
-        final edgePadding = isDesktopWide ? 32.0 : (width < 280 ? 4.0 : 16.0);
-        final iconSize = isDesktopWide ? 32.0 : 28.0;
+        final edgePadding = width < 280
+            ? 4.0
+            : (isDesktop && width >= 600 ? 32.0 : 16.0);
+        final iconSize = isDesktop ? 32.0 : 28.0;
 
         if (widget.hasActiveVideo && widget.locked) {
           return _lockedOverlay(
@@ -183,12 +197,13 @@ class _PlayerHudState extends State<PlayerHud> {
 
         final showHeader =
             !widget.hideHeader && (!widget.hasActiveVideo || height >= 154);
-        final showTitleInHeader = !isDesktopWide || !widget.hasActiveVideo;
+        final showTitleInHeader = widget.isMobile || !widget.hasActiveVideo;
         final skipInMenu = !showSkip && widget.duration > Duration.zero;
         final showMute = width >= 152 && !isMobileLandscape;
         final showFullscreen = widget.showFullscreenToggle && width >= 210;
         final showQuality = width >= (largeText ? 860 : 720);
         final showAudioSubtitles = width >= 360;
+        final showSpeed = isDesktop && width >= (largeText ? 480 : 360);
 
         return Column(
           children: [
@@ -202,6 +217,7 @@ class _PlayerHudState extends State<PlayerHud> {
                 showTitle: showTitleInHeader,
                 skipInMenu: skipInMenu,
                 muteInMenu: !showMute,
+                qualityInMenu: !showQuality,
                 fullscreenInMenu:
                     widget.showFullscreenToggle && !showFullscreen,
                 backInMenu: widget.showBackButton && !showHeader,
@@ -249,13 +265,14 @@ class _PlayerHudState extends State<PlayerHud> {
                     edgePadding: edgePadding,
                     insets: insets,
                     iconSize: iconSize,
-                    isDesktopWide: isDesktopWide,
+                    isDesktop: isDesktop,
                     isMobileLandscape: isMobileLandscape,
                     largeText: largeText,
                     transport: centeredTransport ? null : transport,
                     showSkipInMenu: skipInMenu,
                     showMute: showMute,
                     showQuality: showQuality,
+                    showSpeed: showSpeed,
                     showAudioSubtitles: showAudioSubtitles,
                     showFullscreen: showFullscreen,
                     backInMenu: widget.showBackButton && !showHeader,
@@ -321,6 +338,7 @@ class _PlayerHudState extends State<PlayerHud> {
     required bool showTitle,
     required bool skipInMenu,
     required bool muteInMenu,
+    required bool qualityInMenu,
     required bool fullscreenInMenu,
     required bool backInMenu,
   }) {
@@ -414,6 +432,7 @@ class _PlayerHudState extends State<PlayerHud> {
                   iconSize: iconSize,
                   skipInMenu: skipInMenu,
                   muteInMenu: muteInMenu,
+                  qualityInMenu: qualityInMenu,
                   fullscreenInMenu: fullscreenInMenu,
                   backInMenu: backInMenu,
                 ),
@@ -576,6 +595,8 @@ class _PlayerHudState extends State<PlayerHud> {
         ? 'Audio & subtitles (captions on)'
         : 'Audio & subtitles';
     return IconButton(
+      key: widget.audioSubtitlesButtonKey,
+      focusNode: widget.audioSubtitlesFocusNode,
       tooltip: tooltip,
       isSelected: widget.captionsEnabled,
       onPressed: handler,
@@ -608,6 +629,8 @@ class _PlayerHudState extends State<PlayerHud> {
 
   Widget _labeledBottomAction(
     BuildContext context, {
+    Key? buttonKey,
+    FocusNode? focusNode,
     required IconData icon,
     required String label,
     String? tooltip,
@@ -615,6 +638,8 @@ class _PlayerHudState extends State<PlayerHud> {
     bool highlighted = false,
   }) {
     final button = TextButton.icon(
+      key: buttonKey,
+      focusNode: focusNode,
       onPressed: onPressed,
       style: playerFocusRingStyle(
         foregroundColor: highlighted ? playerAccent(context) : Colors.white,
@@ -646,13 +671,14 @@ class _PlayerHudState extends State<PlayerHud> {
     required double edgePadding,
     required EdgeInsets insets,
     required double iconSize,
-    required bool isDesktopWide,
+    required bool isDesktop,
     required bool isMobileLandscape,
     required bool largeText,
     required Widget? transport,
     required bool showSkipInMenu,
     required bool showMute,
     required bool showQuality,
+    required bool showSpeed,
     required bool showAudioSubtitles,
     required bool showFullscreen,
     required bool backInMenu,
@@ -666,8 +692,11 @@ class _PlayerHudState extends State<PlayerHud> {
             children: [
               _labeledBottomAction(
                 context,
+                buttonKey: widget.speedButtonKey,
+                focusNode: widget.speedFocusNode,
                 icon: Icons.speed_rounded,
                 label: '$_speedLabel Speed',
+                tooltip: 'Playback speed',
                 onPressed: widget.onOpenSpeed,
               ),
               _labeledBottomAction(
@@ -676,8 +705,20 @@ class _PlayerHudState extends State<PlayerHud> {
                 label: 'Lock',
                 onPressed: widget.onToggleLock,
               ),
+              if (showQuality)
+                _labeledBottomAction(
+                  context,
+                  buttonKey: widget.qualityButtonKey,
+                  focusNode: widget.qualityFocusNode,
+                  icon: Icons.high_quality_outlined,
+                  label: widget.selectedQuality,
+                  tooltip: 'Video quality',
+                  onPressed: widget.onOpenQuality,
+                ),
               _labeledBottomAction(
                 context,
+                buttonKey: widget.audioSubtitlesButtonKey,
+                focusNode: widget.audioSubtitlesFocusNode,
                 icon: widget.captionsEnabled
                     ? Icons.subtitles_rounded
                     : Icons.subtitles_outlined,
@@ -713,7 +754,10 @@ class _PlayerHudState extends State<PlayerHud> {
               ?transport,
               if (showMute) _volumeControl(context, iconSize: iconSize),
               Expanded(
-                child: isDesktopWide && widget.title.isNotEmpty
+                child:
+                    isDesktop &&
+                        widget.title.isNotEmpty &&
+                        (showSeekBar || width < (largeText ? 396 : 296))
                     ? Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         child: Text.rich(
@@ -754,10 +798,12 @@ class _PlayerHudState extends State<PlayerHud> {
               ),
               if (showAudioSubtitles)
                 _audioSubtitlesButton(context, iconSize: iconSize),
-              if (isDesktopWide)
+              if (showSpeed)
                 Tooltip(
                   message: 'Playback speed',
                   child: TextButton(
+                    key: widget.speedButtonKey,
+                    focusNode: widget.speedFocusNode,
                     onPressed: widget.onOpenSpeed,
                     style: playerFocusRingStyle(
                       foregroundColor: Colors.white,
@@ -776,6 +822,8 @@ class _PlayerHudState extends State<PlayerHud> {
                 Tooltip(
                   message: 'Video quality',
                   child: TextButton(
+                    key: widget.qualityButtonKey,
+                    focusNode: widget.qualityFocusNode,
                     onPressed: widget.onOpenQuality,
                     style: playerFocusRingStyle(
                       foregroundColor: Colors.white,
@@ -813,6 +861,7 @@ class _PlayerHudState extends State<PlayerHud> {
                   iconSize: iconSize,
                   skipInMenu: showSkipInMenu,
                   muteInMenu: !showMute,
+                  qualityInMenu: !showQuality,
                   fullscreenInMenu:
                       widget.showFullscreenToggle && !showFullscreen,
                   backInMenu: backInMenu,
@@ -903,6 +952,7 @@ class _PlayerHudState extends State<PlayerHud> {
     required double iconSize,
     required bool skipInMenu,
     required bool muteInMenu,
+    required bool qualityInMenu,
     required bool fullscreenInMenu,
     required bool backInMenu,
   }) {
@@ -944,12 +994,13 @@ class _PlayerHudState extends State<PlayerHud> {
         }
       },
       itemBuilder: (context) => [
-        _menuItem(
-          _PlaybackSetting.quality,
-          Icons.high_quality_outlined,
-          'Quality',
-          widget.selectedQuality,
-        ),
+        if (qualityInMenu)
+          _menuItem(
+            _PlaybackSetting.quality,
+            Icons.high_quality_outlined,
+            'Quality',
+            widget.selectedQuality,
+          ),
         _menuItem(
           _PlaybackSetting.audio,
           Icons.audiotrack_rounded,

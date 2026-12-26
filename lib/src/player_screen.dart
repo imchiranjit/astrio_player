@@ -89,7 +89,19 @@ class _PlayerScreenState extends State<AstrioPlayer>
   late final PlayerController _controller;
   final _videoKey = GlobalKey<VideoState>();
   final _footerKey = GlobalKey();
+  final _playerStackKey = GlobalKey();
+  final _qualityButtonKey = GlobalKey();
+  final _audioSubtitlesButtonKey = GlobalKey();
+  final _speedButtonKey = GlobalKey();
   final _playerFocus = FocusNode(debugLabel: 'Video player');
+  final _qualityFocus = FocusNode(debugLabel: 'Quality button');
+  final _audioSubtitlesFocus = FocusNode(debugLabel: 'Audio & subtitles button');
+  final _speedFocus = FocusNode(debugLabel: 'Speed button');
+  PlayerMenuKind? _activeMenu;
+  PlayerMenuKind? _lastClosedMenu;
+  Object? _pendingPrimaryValue;
+  Object? _pendingSecondaryValue;
+  int _menuRequestId = 0;
   Timer? _seekFeedbackTimer;
   bool? _seekFeedbackForward;
   bool _hudMounted = true;
@@ -130,7 +142,140 @@ class _PlayerScreenState extends State<AstrioPlayer>
   }
 
   void _refresh() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (_activeMenu != null &&
+        (!_controller.hasActiveVideo || _controller.locked)) {
+      _closeMenu(restoreFocus: false);
+      return;
+    }
+    setState(() {});
+  }
+
+  FocusNode? _focusNodeForMenu(PlayerMenuKind kind) => switch (kind) {
+    PlayerMenuKind.quality => _qualityFocus,
+    PlayerMenuKind.audioSubtitles => _audioSubtitlesFocus,
+    PlayerMenuKind.speed => _speedFocus,
+  };
+
+  GlobalKey _anchorKeyForMenu(PlayerMenuKind kind) => switch (kind) {
+    PlayerMenuKind.quality => _qualityButtonKey,
+    PlayerMenuKind.audioSubtitles => _audioSubtitlesButtonKey,
+    PlayerMenuKind.speed => _speedButtonKey,
+  };
+
+  Rect? _anchorRectForMenu(PlayerMenuKind kind) {
+    final stackBox =
+        _playerStackKey.currentContext?.findRenderObject() as RenderBox?;
+    final buttonBox =
+        _anchorKeyForMenu(kind).currentContext?.findRenderObject()
+            as RenderBox?;
+    if (stackBox == null ||
+        buttonBox == null ||
+        !stackBox.hasSize ||
+        !buttonBox.hasSize) {
+      return null;
+    }
+    final topLeft = stackBox.globalToLocal(
+      buttonBox.localToGlobal(Offset.zero),
+    );
+    return topLeft & buttonBox.size;
+  }
+
+  void _openMenu(PlayerMenuKind kind) {
+    if (!_controller.hasActiveVideo || _controller.locked) return;
+    if (_activeMenu == kind) {
+      _closeMenu(restoreFocus: true);
+      return;
+    }
+    if (_activeMenu == PlayerMenuKind.quality && kind != PlayerMenuKind.quality) {
+      _controller.tracks.setQualityPickerOpen(false);
+    }
+    if (kind == PlayerMenuKind.quality) {
+      _controller.tracks.setQualityPickerOpen(true);
+    }
+    final requestId = ++_menuRequestId;
+    setState(() {
+      _activeMenu = kind;
+      _pendingPrimaryValue = null;
+      _pendingSecondaryValue = null;
+    });
+    _controller.setMenuOpen(true);
+    if (kind == PlayerMenuKind.quality ||
+        kind == PlayerMenuKind.audioSubtitles) {
+      unawaited(
+        _controller.tracks.refreshTracksForMenu().then((_) {
+          if (mounted && _menuRequestId == requestId) setState(() {});
+        }),
+      );
+    }
+  }
+
+  void _closeMenu({bool restoreFocus = true}) {
+    final closed = _activeMenu;
+    if (closed == null) return;
+    _lastClosedMenu = closed;
+    _menuRequestId++;
+    if (closed == PlayerMenuKind.quality) {
+      _controller.tracks.setQualityPickerOpen(false);
+    }
+    setState(() {
+      _activeMenu = null;
+      _pendingPrimaryValue = null;
+      _pendingSecondaryValue = null;
+    });
+    _controller.setMenuOpen(false);
+    if (restoreFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _activeMenu != null) return;
+        final target = _focusNodeForMenu(_lastClosedMenu!);
+        if (target != null && target.canRequestFocus && target.context != null) {
+          target.requestFocus();
+        } else {
+          _playerFocus.requestFocus();
+        }
+      });
+    }
+  }
+
+  Future<void> _selectQuality(Object? value) async {
+    final requestId = _menuRequestId;
+    setState(() => _pendingPrimaryValue = value);
+    final ok = await _controller.tracks.selectQualityOption(value);
+    if (!mounted || _menuRequestId != requestId) return;
+    setState(() => _pendingPrimaryValue = null);
+    if (ok && _activeMenu == PlayerMenuKind.quality) {
+      _closeMenu(restoreFocus: true);
+    }
+  }
+
+  Future<void> _selectAudio(Object? value) async {
+    final requestId = _menuRequestId;
+    setState(() => _pendingPrimaryValue = value);
+    await _controller.tracks.selectAudioOption(value);
+    if (!mounted || _menuRequestId != requestId) return;
+    setState(() => _pendingPrimaryValue = null);
+    // Audio & subtitles stays open so both tracks can be set.
+  }
+
+  Future<void> _selectSubtitle(Object? value) async {
+    final requestId = _menuRequestId;
+    setState(() => _pendingSecondaryValue = value);
+    await _controller.tracks.selectSubtitleOption(value);
+    if (!mounted || _menuRequestId != requestId) return;
+    setState(() => _pendingSecondaryValue = null);
+    // Audio & subtitles stays open so both tracks can be set.
+  }
+
+  Future<void> _selectSpeed(Object? value) async {
+    if (value is! num) return;
+    final requestId = _menuRequestId;
+    setState(() => _pendingPrimaryValue = value);
+    final ok = await _controller.selectRateWithResult(value.toDouble());
+    if (!mounted || _menuRequestId != requestId) return;
+    setState(() => _pendingPrimaryValue = null);
+    if (ok && _activeMenu == PlayerMenuKind.speed) {
+      _closeMenu(restoreFocus: true);
+    }
   }
 
   @override
@@ -143,6 +288,9 @@ class _PlayerScreenState extends State<AstrioPlayer>
     WidgetsBinding.instance.removeObserver(this);
     _seekFeedbackTimer?.cancel();
     _playerFocus.dispose();
+    _qualityFocus.dispose();
+    _audioSubtitlesFocus.dispose();
+    _speedFocus.dispose();
     _controller.removeListener(_refresh);
     _controller.dispose();
     super.dispose();
@@ -171,6 +319,14 @@ class _PlayerScreenState extends State<AstrioPlayer>
   }
 
   KeyEventResult _handlePlayerKey(FocusNode node, KeyEvent event) {
+    if (_activeMenu != null) {
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.escape) {
+        _closeMenu(restoreFocus: true);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
     if (!_controller.hasActiveVideo ||
         _controller.locked ||
         event is KeyUpEvent ||
@@ -332,6 +488,7 @@ class _PlayerScreenState extends State<AstrioPlayer>
             width: constraints.maxWidth,
             height: constraints.maxHeight,
             child: Stack(
+              key: _playerStackKey,
               fit: StackFit.expand,
               children: [
                 if (_controller.hasVideoSurface) _buildVideoSurface(),
@@ -424,12 +581,19 @@ class _PlayerScreenState extends State<AstrioPlayer>
                           selectedSubtitle: _controller.tracks.selectedSubtitle,
                           onBack: _controller.back,
                           onOpenSettings: _controller.openUrlSettings,
-                          onOpenQuality: _controller.tracks.openQualityPicker,
-                          onOpenAudio: _controller.tracks.openAudioPicker,
-                          onOpenSubtitles:
-                              _controller.tracks.openSubtitlePicker,
-                          onOpenAudioSubtitles:
-                              _controller.tracks.openAudioSubtitlesPicker,
+                          onOpenQuality: () => _openMenu(PlayerMenuKind.quality),
+                          onOpenAudio: () =>
+                              _openMenu(PlayerMenuKind.audioSubtitles),
+                          onOpenSubtitles: () =>
+                              _openMenu(PlayerMenuKind.audioSubtitles),
+                          onOpenAudioSubtitles: () =>
+                              _openMenu(PlayerMenuKind.audioSubtitles),
+                          qualityButtonKey: _qualityButtonKey,
+                          audioSubtitlesButtonKey: _audioSubtitlesButtonKey,
+                          speedButtonKey: _speedButtonKey,
+                          qualityFocusNode: _qualityFocus,
+                          audioSubtitlesFocusNode: _audioSubtitlesFocus,
+                          speedFocusNode: _speedFocus,
                           onToggleLock: _controller.toggleLock,
                           onToggleFullscreen: _controller.toggleFullscreen,
                           onToggleVideoFit: _controller.toggleVideoFit,
@@ -446,13 +610,22 @@ class _PlayerScreenState extends State<AstrioPlayer>
                           onHoverExit: _controller.seek.hoverExit,
                           onSeekTo: (target) =>
                               unawaited(_controller.seek.seekTo(target)),
-                          onOpenSpeed: _controller.tracks.openSpeedPicker,
+                          onOpenSpeed: () => _openMenu(PlayerMenuKind.speed),
                           captionsEnabled: _controller.tracks.captionsEnabled,
                           onToggleCaptions: _controller.tracks.captionsAvailable
                               ? _controller.tracks.toggleCaptions
                               : null,
                         ),
                       ),
+                    ),
+                  ),
+                if (hasActiveVideo && _activeMenu != null)
+                  _buildActiveMenu(
+                    context,
+                    menu: _activeMenu!,
+                    playerSize: Size(
+                      constraints.maxWidth,
+                      constraints.maxHeight,
                     ),
                   ),
                 if (hasActiveVideo && _seekFeedbackForward != null)
@@ -611,6 +784,91 @@ class _PlayerScreenState extends State<AstrioPlayer>
         ),
       ),
     );
+  }
+
+  Widget _buildActiveMenu(
+    BuildContext context, {
+    required PlayerMenuKind menu,
+    required Size playerSize,
+  }) {
+    final anchorRect = _anchorRectForMenu(menu);
+    switch (menu) {
+      case PlayerMenuKind.quality:
+        final snapshot = _controller.tracks.qualityMenuSnapshot;
+        return PlayerMenuOverlay(
+          kind: menu,
+          isMobile: _controller.isMobilePlatform,
+          playerSize: playerSize,
+          anchorRect: anchorRect,
+          onClose: () => _closeMenu(restoreFocus: true),
+          primaryHeading: 'Quality',
+          primaryOptions: snapshot.options,
+          primaryUnavailableMessage: snapshot.unavailableMessage,
+          onPrimaryUnavailable: snapshot.unavailableNotice == null
+              ? null
+              : () {
+                  _controller.tracks.notifyUnavailable(
+                    snapshot.unavailableNotice!,
+                  );
+                  _closeMenu(restoreFocus: true);
+                },
+          onSelectPrimary: (value) => unawaited(_selectQuality(value)),
+          pendingPrimaryValue: _pendingPrimaryValue,
+        );
+      case PlayerMenuKind.audioSubtitles:
+        final audio = _controller.tracks.audioMenuSnapshot;
+        final subtitles = _controller.tracks.subtitleMenuSnapshot;
+        return PlayerMenuOverlay(
+          kind: menu,
+          isMobile: _controller.isMobilePlatform,
+          playerSize: playerSize,
+          anchorRect: anchorRect,
+          onClose: () => _closeMenu(restoreFocus: true),
+          primaryHeading: 'Audio',
+          primaryOptions: audio.options,
+          primaryUnavailableMessage: audio.unavailableMessage,
+          onPrimaryUnavailable: audio.unavailableNotice == null
+              ? null
+              : () => _controller.tracks.notifyUnavailable(
+                  audio.unavailableNotice!,
+                ),
+          onSelectPrimary: (value) => unawaited(_selectAudio(value)),
+          pendingPrimaryValue: _pendingPrimaryValue,
+          secondaryHeading: 'Subtitles',
+          secondaryOptions: subtitles.options,
+          secondaryUnavailableMessage: subtitles.unavailableMessage,
+          onSecondaryUnavailable: subtitles.unavailableNotice == null
+              ? null
+              : () => _controller.tracks.notifyUnavailable(
+                  subtitles.unavailableNotice!,
+                ),
+          onSelectSecondary: (value) => unawaited(_selectSubtitle(value)),
+          pendingSecondaryValue: _pendingSecondaryValue,
+        );
+      case PlayerMenuKind.speed:
+        final options = [
+          for (final rate in _controller.tracks.speedMenuOptions)
+            TrackMenuOption<Object?>(
+              value: rate,
+              label: rate == rate.roundToDouble()
+                  ? '${rate.round()}×'
+                  : '$rate×',
+              selected: rate == _controller.rate,
+            ),
+        ];
+        return PlayerMenuOverlay(
+          kind: menu,
+          isMobile: _controller.isMobilePlatform,
+          playerSize: playerSize,
+          anchorRect: anchorRect,
+          onClose: () => _closeMenu(restoreFocus: true),
+          primaryHeading: 'Playback speed',
+          primaryOptions: options,
+          horizontalPrimary: true,
+          onSelectPrimary: (value) => unawaited(_selectSpeed(value)),
+          pendingPrimaryValue: _pendingPrimaryValue,
+        );
+    }
   }
 
   Widget _buildVideoSurface() {

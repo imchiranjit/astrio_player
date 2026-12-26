@@ -73,6 +73,17 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     _scheduleAutoHide();
   }
 
+  void setMenuOpen(bool open) {
+    if (_closing || _menuOpen == open) return;
+    _menuOpen = open;
+    if (open) {
+      if (!_hudVisible) _update(() => _hudVisible = true);
+      _hideTimer?.cancel();
+    } else {
+      _scheduleAutoHide();
+    }
+  }
+
   Future<void> openUrlSettings() => _openUrlSettingsDialog();
   Future<void> togglePlayPause() => _togglePlayPause();
   Future<void> replay() => _replay();
@@ -129,6 +140,17 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
     );
   }
 
+  Future<bool> selectRateWithResult(double rate) {
+    _interact();
+    return _commandWithResult(
+      (adapter) async {
+        await adapter.setRate(rate);
+        return true;
+      },
+      'Could not change playback speed.',
+    );
+  }
+
   Future<void> retry() async {
     if (!canRetry) return;
     _host._candidateIndex = 0;
@@ -180,6 +202,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   int _thumbnailRequestGeneration = 0;
   Timer? _hideTimer;
   bool _hudHasFocus = false;
+  bool _menuOpen = false;
 
   bool _current(int generation, [PlaybackAdapter? adapter]) =>
       mounted &&
@@ -334,12 +357,17 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
 
   void _scheduleAutoHide() {
     _hideTimer?.cancel();
-    if (_adapter == null || !_playing || _locked || _seek._seekPointer != null) {
+    if (_adapter == null ||
+        !_playing ||
+        _locked ||
+        _menuOpen ||
+        _seek._seekPointer != null) {
       return;
     }
     _hideTimer = Timer(const Duration(seconds: 4), () {
       if (mounted &&
           _playing &&
+          !_menuOpen &&
           !(_hudHasFocus &&
               FocusManager.instance.highlightMode ==
                   FocusHighlightMode.traditional)) {
@@ -674,13 +702,25 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         await adapter.setVolume(_muted ? 0 : _volume);
         if (!_current(generation, adapter)) return;
         final initialVariant = bitratePreference;
-        if (adapter.isNativeMediaKit && initialVariant != null) {
+        if (adapter.isNativeMediaKit) {
           final nativePlayer = _mediaKitPlayer!;
-          try {
-            await _track._setBitrate(nativePlayer, initialVariant);
-          } on Object {
-            if (_current(generation, adapter)) {
-              _update(() => _track._selectedVariant = null);
+          if (initialVariant != null) {
+            try {
+              await _track._setBitrate(nativePlayer, initialVariant);
+            } on Object {
+              if (_current(generation, adapter)) {
+                _update(() => _track._selectedVariant = null);
+              }
+            }
+          } else if (!widget.config.enableAdaptiveBitrate) {
+            try {
+              await setNativePlayerProperty(
+                nativePlayer,
+                'options/hls-bitrate',
+                'min',
+              );
+            } on Object catch (error) {
+              debugPrint('[Player] Could not set hls-bitrate=min: $error');
             }
           }
         }
@@ -812,6 +852,14 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
   Future<void> _command(
     Future<void> Function(PlaybackAdapter) action,
     String failure,
+  ) => _commandWithResult((adapter) async {
+    await action(adapter);
+    return true;
+  }, failure);
+
+  Future<bool> _commandWithResult(
+    Future<bool> Function(PlaybackAdapter) action,
+    String failure,
   ) async {
     final generation = _loadGeneration;
     final adapter = _adapter;
@@ -819,8 +867,9 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         _track._switchingQuality ||
         _loading ||
         _error != null) {
-      return;
+      return false;
     }
+    var succeeded = false;
     await _enqueue(() async {
       if (!_current(generation, adapter) ||
           _track._switchingQuality ||
@@ -828,7 +877,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         return;
       }
       try {
-        await action(adapter);
+        succeeded = await action(adapter);
       } on UnsupportedError catch (error) {
         if (_current(generation, adapter)) {
           _notice(error.message ?? failure);
@@ -837,6 +886,7 @@ class PlayerController extends ChangeNotifier with FullScreenListener {
         if (_current(generation, adapter)) _notice(failure);
       }
     });
+    return succeeded;
   }
 
   Future<void> _togglePlayPause() => _command((adapter) async {

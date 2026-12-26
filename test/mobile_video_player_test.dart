@@ -654,28 +654,41 @@ void main() {
       expect(find.text('Subtitles'), findsOneWidget);
       expect(find.text('Unavailable'), findsNWidgets(2));
 
-      // Tapping Subtitles shows a clear notice instead of an empty picker.
+      // Tapping Subtitles opens the Audio & subtitles overlay showing Unavailable rows.
       await tester.ensureVisible(find.text('Subtitles'));
       await tester.tap(find.text('Subtitles'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('player-menu-overlay-audioSubtitles')), findsOneWidget);
+      expect(find.text('Unavailable'), findsNWidgets(2));
+      await tester.ensureVisible(find.text('Unavailable').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Unavailable').last);
       await tester.pumpAndSettle();
       expect(
         messages.last,
         contains('subtitle selection is unavailable on mobile'),
       );
 
-      // Tapping Audio shows a clear notice.
-      await tester.tap(settings);
+      // Audio & subtitles stays open so the user can tap Audio's Unavailable row directly.
+      await tester.ensureVisible(find.text('Unavailable').first);
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Audio'));
-      await tester.tap(find.text('Audio'));
+      await tester.tap(find.text('Unavailable').first);
       await tester.pumpAndSettle();
       expect(messages.last, contains('Audio track selection is unavailable'));
 
-      // Tapping Quality shows a clear notice.
+      // Close the overlay via its Close button.
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      // Tapping Quality opens the Quality overlay and tapping Unavailable notifies & closes.
       await tester.tap(settings);
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Quality'));
       await tester.tap(find.text('Quality'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('player-menu-overlay-quality')), findsOneWidget);
+      await tester.ensureVisible(find.text('Unavailable'));
+      await tester.tap(find.text('Unavailable'));
       await tester.pumpAndSettle();
       expect(messages.last, contains('Manual quality selection is unavailable'));
 

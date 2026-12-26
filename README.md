@@ -174,7 +174,7 @@ headers and hosts collections as immutable; do not mutate them in place.
 | enableHardwareAcceleration | true | Prefer hardware renderer/decoder (`media_kit` only) |
 | hwdec | null | Override `media_kit` decoder; default Linux `vaapi,vaapi-copy,auto-safe`, elsewhere `auto-safe` |
 | cacheSizeBytes | 134217728 | In-memory forward and backward packet cache limits in bytes per direction (desktop `media_kit`) |
-| enableAdaptiveBitrate | true | Astrio adaptive quality loop for native desktop `media_kit` Auto mode (mobile uses platform ABR) |
+| enableAdaptiveBitrate | true | Astrio adaptive quality loop for native desktop `media_kit` Auto mode; when `false` on desktop, sets `options/hls-bitrate=min` (mobile uses platform ABR) |
 | debugLogging | false | Enable detailed player diagnostics |
 
 ### Injection hooks
